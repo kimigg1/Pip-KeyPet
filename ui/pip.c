@@ -12,32 +12,17 @@
 
 #define SCR 466
 #define TAP_MS 300
-#define SPREAD 0.55f  /* angle of each eye from the front of the (virtual, round) head, rad */
-#define REST_SPACING 237.0f /* px between the eyes when looking straight */
-#define HEAD_R (REST_SPACING / (2 * 0.5227f)) /* sin(SPREAD); turning the head slides the far eye behind the near one */
-#define EYE_SCALE 1.45f /* mood table sizes -> screen */
 
-typedef struct { float w, h, roll, taper, lid, tilt, smile, pw, ph, square, heart, glint, spiral, veins, wet; } shape_t;
-#define SHAPE_N (int)(sizeof(shape_t) / sizeof(float))
-
-/* One mood = eye shape + how Pip behaves in it. Anything left out is "neutral":
-   w/h/pw/ph of 0 mean the neutral size, look_rate/look_amp/blink of 0 mean 1.
-   roll/tilt are for the left eye (+ = inner corner down), mirrored for the right one. */
+/* Input and scene tuning. Eye poses live in pug_poses.inc. */
 typedef struct {
     const char *name;
-    shape_t s;
     float closed;              /* 0 open .. 1 shut */
     float gx, gy;              /* where it tends to look, -1..1 */
     float head_roll;
-    float lid_asym, size_asym; /* right eye: extra lid, extra size */
-    float cross;               /* pupils turned inward (+) */
-    uint32_t tint;             /* white of the eye, 0 = white */
-    float blush;
     float look_rate, look_amp; /* glances: how often, how far */
     float slow;                /* 0..1 sluggish */
     float tremble;             /* px */
     float sway_x, sway_y;      /* slow head circles / nods, rad */
-    float nod, wag;            /* answers: the head nods yes / shakes no, rad */
     float blink;               /* blink frequency multiplier */
     float wink;                /* seconds between winks of the right eye, 0 = never */
     uint8_t fx;                /* scene effect around the face */
@@ -47,95 +32,80 @@ typedef struct {
 
 enum { FX_NONE, FX_SWEAR, FX_RAIN };
 
-#define S(...) .s = {__VA_ARGS__}
 static const mood_def_t moods[PIP_MOOD_COUNT] = {
     [PIP_NEUTRAL]     = {.name = "neutral"},
-    [PIP_HAPPY]       = {"happy", S(.w = 118, .h = 124, .roll = -.06f, .taper = -.1f, .smile = .42f, .pw = .36f, .ph = .38f), .gy = -.8f, .head_roll = .12f},
-    [PIP_SAD]         = {"sad", S(.w = 112, .h = 126, .roll = -.14f, .taper = .15f, .lid = .22f, .tilt = -.35f, .pw = .52f, .ph = .56f), .gy = .55f, .head_roll = -.1f, .slow = .3f},
-    [PIP_ANGRY]       = {"angry", S(.w = 114, .h = 114, .roll = .16f, .taper = .3f, .lid = .3f, .tilt = .45f, .pw = .2f, .ph = .4f), .gy = .1f},
-    [PIP_SURPRISED]   = {"surprised", S(.w = 124, .h = 160, .taper = -.05f, .pw = .24f, .ph = .26f), .gy = -.1f, .look_rate = 2},
-    [PIP_SLEEPY]      = {"sleepy", S(.w = 122, .h = 124, .lid = .5f, .tilt = -.05f, .pw = .44f, .ph = .44f), .gy = .45f, .head_roll = .08f, .slow = .5f, .blink = 1.6f},
-    [PIP_ASLEEP]      = {"asleep", S(.w = 122, .h = 124, .pw = .44f, .ph = .44f), .closed = 1, .gy = .4f, .head_roll = .1f},
-    [PIP_SKEPTICAL]   = {"skeptical", S(.w = 128, .h = 76, .roll = .04f, .lid = .08f, .pw = .52f, .ph = .3f), .lid_asym = .28f, .head_roll = -.06f},
-    [PIP_CURIOUS]     = {"curious", S(.w = 124, .h = 148, .taper = -.05f, .pw = .5f, .ph = .54f), .lid_asym = -.1f, .gy = -.1f, .head_roll = .22f},
-    [PIP_LOVE]        = {"love", S(.w = 120, .h = 128, .taper = -.08f, .smile = .2f, .pw = .46f, .ph = .46f, .heart = 1), .gy = -.15f, .head_roll = .1f, .blush = .6f},
-    [PIP_DIZZY]       = {"dizzy", S(.w = 120, .h = 128, .lid = .12f, .pw = .34f, .ph = .34f), .lid_asym = .1f},
-    [PIP_OUCH]        = {"ouch", S(.w = 126, .h = 26, .roll = .3f, .pw = .2f, .ph = .2f)},
+    [PIP_HAPPY]       = {"happy", .gy = -.8f, .head_roll = .12f},
+    [PIP_SAD]         = {"sad", .gy = .55f, .head_roll = -.1f, .slow = .3f},
+    [PIP_ANGRY]       = {"angry", .gy = .1f},
+    [PIP_SURPRISED]   = {"surprised", .gy = -.1f, .look_rate = 2},
+    [PIP_SLEEPY]      = {"sleepy", .gy = .45f, .head_roll = .08f, .slow = .5f, .blink = 1.6f},
+    [PIP_ASLEEP]      = {"asleep", .closed = 1, .gy = .4f, .head_roll = .1f},
+    [PIP_SKEPTICAL]   = {"skeptical", .head_roll = -.06f},
+    [PIP_CURIOUS]     = {"curious", .gy = -.1f, .head_roll = .22f},
+    [PIP_LOVE]        = {"love", .gy = -.15f, .head_roll = .1f},
+    [PIP_DIZZY]       = {"dizzy"},
+    [PIP_OUCH]        = {"ouch"},
 
-    [PIP_STONED]      = {"stoned", S(.w = 124, .h = 122, .roll = -.04f, .lid = .42f, .tilt = -.04f, .smile = .24f, .pw = .46f, .ph = .48f, .veins = 1),
-                         .gy = .1f, .head_roll = .1f, .tint = 0xFFE4E0, .look_amp = .5f, .slow = .75f, .sway_x = .06f, .sway_y = .04f, .blink = .6f},
-    [PIP_PINKEYE]     = {"pinkeye", S(.w = 118, .h = 128, .lid = .25f, .tilt = -.1f), .gy = .2f, .lid_asym = .4f, .size_asym = .08f, .tint = 0xFF8C88, .slow = .2f, .blink = 2.5f},
-    [PIP_NAUSEOUS]    = {"nauseous", S(.w = 116, .h = 124, .roll = -.06f, .lid = .3f, .tilt = -.2f, .pw = .38f, .ph = .4f), .gy = .2f, .lid_asym = .12f,
-                         .tint = 0xD2F2B4, .slow = .4f, .sway_x = .12f, .sway_y = .08f},
-    [PIP_SICK]        = {"sick", S(.w = 112, .h = 118, .lid = .38f, .tilt = -.15f, .pw = .36f, .ph = .38f), .gy = .35f, .tint = 0xC6D0DA, .slow = .5f, .tremble = 1, .blink = 1.5f},
-    [PIP_TIRED]       = {"tired", S(.w = 120, .h = 120, .lid = .45f, .tilt = -.12f, .pw = .42f, .ph = .44f), .gy = .3f, .look_amp = .6f, .slow = .45f, .blink = 1.8f},
-    [PIP_EXHAUSTED]   = {"exhausted", S(.w = 118, .h = 112, .roll = -.06f, .lid = .62f, .tilt = -.15f), .gy = .45f, .head_roll = .12f, .slow = .7f, .sway_y = .05f, .blink = 2},
+    [PIP_STONED]      = {"stoned",
+                         .gy = .1f, .head_roll = .1f, .look_amp = .5f, .slow = .75f, .sway_x = .06f, .sway_y = .04f, .blink = .6f},
+    [PIP_PINKEYE]     = {"pinkeye", .gy = .2f, .slow = .2f, .blink = 2.5f},
+    [PIP_NAUSEOUS]    = {"nauseous", .gy = .2f, .slow = .4f, .sway_x = .12f, .sway_y = .08f},
+    [PIP_SICK]        = {"sick", .gy = .35f, .slow = .5f, .tremble = 1, .blink = 1.5f},
+    [PIP_TIRED]       = {"tired", .gy = .3f, .look_amp = .6f, .slow = .45f, .blink = 1.8f},
+    [PIP_EXHAUSTED]   = {"exhausted", .gy = .45f, .head_roll = .12f, .slow = .7f, .sway_y = .05f, .blink = 2},
 
-    [PIP_ANNOYED]     = {"annoyed", S(.w = 116, .h = 124, .roll = .06f, .lid = .2f, .tilt = .22f, .pw = .36f, .ph = .4f), .gx = .5f, .look_rate = .5f, .look_amp = .3f},
-    [PIP_FURIOUS]     = {"furious", S(.w = 112, .h = 110, .roll = .2f, .taper = .35f, .lid = .36f, .tilt = .6f, .pw = .16f, .ph = .34f), .tint = 0xFFD6CC, .look_amp = .3f, .tremble = 1.2f},
-    [PIP_RAGE]        = {"rage", S(.w = 110, .h = 106, .roll = .24f, .taper = .4f, .lid = .38f, .tilt = .7f, .pw = .14f, .ph = .3f), .tint = 0xFF3A28,
+    [PIP_ANNOYED]     = {"annoyed", .gx = .5f, .look_rate = .5f, .look_amp = .3f},
+    [PIP_FURIOUS]     = {"furious", .look_amp = .3f, .tremble = 1.2f},
+    [PIP_RAGE]        = {"rage",
                          .look_rate = .3f, .look_amp = .2f, .tremble = 3},
-    [PIP_SWEARING]    = {"swearing", S(.w = 118, .h = 118, .roll = .16f, .taper = .28f, .lid = .3f, .tilt = .5f, .pw = .2f, .ph = .38f), .look_rate = .5f,
+    [PIP_SWEARING]    = {"swearing", .look_rate = .5f,
                          .tremble = 1.5f, .fx = FX_SWEAR},
-    [PIP_INDIGNANT]   = {"indignant", S(.w = 122, .h = 146, .roll = .08f, .lid = .12f, .tilt = .35f, .pw = .26f, .ph = .3f), .gy = -.2f, .head_roll = -.08f, .look_rate = 1.5f},
-    [PIP_BELLIGERENT] = {"belligerent", S(.w = 116, .h = 112, .roll = .18f, .taper = .25f, .lid = .34f, .tilt = .5f, .pw = .3f, .ph = .42f), .gy = -.5f,
+    [PIP_INDIGNANT]   = {"indignant", .gy = -.2f, .head_roll = -.08f, .look_rate = 1.5f},
+    [PIP_BELLIGERENT] = {"belligerent", .gy = -.5f,
                          .look_rate = .4f, .look_amp = .2f},
-    [PIP_HURT]        = {"hurt", S(.w = 114, .h = 124, .roll = -.12f, .lid = .2f, .tilt = -.32f, .pw = .5f, .ph = .54f, .glint = 1, .wet = 1),
+    [PIP_HURT]        = {"hurt",
                          .gx = -.3f, .gy = .3f, .head_roll = -.12f, .look_amp = .3f, .slow = .3f, .tremble = .4f},
 
-    [PIP_DISGUSTED]   = {"disgusted", S(.w = 118, .h = 104, .roll = -.1f, .lid = .3f, .tilt = -.1f, .smile = .25f, .pw = .32f, .ph = .34f), .gx = -.8f, .gy = .35f,
-                         .head_roll = -.15f, .lid_asym = .2f, .tint = 0xE8F4D4},
-    [PIP_SUSPICIOUS]  = {"suspicious", S(.w = 124, .h = 86, .lid = .44f, .tilt = .08f, .pw = .32f, .ph = .3f), .head_roll = .08f, .lid_asym = .08f,
+    [PIP_DISGUSTED]   = {"disgusted", .gx = -.8f, .gy = .35f,
+                         .head_roll = -.15f},
+    [PIP_SUSPICIOUS]  = {"suspicious", .head_roll = .08f,
                          .look_rate = .25f, .look_amp = .12f, .slow = .3f}, /* stares right at you */
-    [PIP_CYNICAL]     = {"cynical", S(.w = 120, .h = 108, .lid = .42f, .tilt = -.08f, .pw = .34f, .ph = .36f), .gx = .3f, .gy = -.85f, .head_roll = .1f, .lid_asym = .1f,
+    [PIP_CYNICAL]     = {"cynical", .gx = .3f, .gy = -.85f, .head_roll = .1f,
                          .look_rate = .3f},
-    [PIP_AFRAID]      = {"afraid", S(.w = 126, .h = 160, .roll = -.1f, .taper = -.1f, .lid = .08f, .tilt = -.3f, .pw = .18f, .ph = .2f), .gy = .1f,
+    [PIP_AFRAID]      = {"afraid", .gy = .1f,
                          .look_rate = 2.5f, .look_amp = .5f, .tremble = 2.2f},
-    [PIP_NERVOUS]     = {"nervous", S(.w = 118, .h = 140, .lid = .06f, .tilt = -.15f, .pw = .3f, .ph = .32f), .look_rate = 4, .look_amp = .7f, .tremble = .8f, .blink = 2.2f},
-    [PIP_DESPONDENT]  = {"despondent", S(.w = 108, .h = 114, .roll = -.12f, .lid = .34f, .tilt = -.4f, .pw = .42f, .ph = .46f), .gy = .7f, .head_roll = -.1f,
+    [PIP_NERVOUS]     = {"nervous", .look_rate = 4, .look_amp = .7f, .tremble = .8f, .blink = 2.2f},
+    [PIP_DESPONDENT]  = {"despondent", .gy = .7f, .head_roll = -.1f,
                          .look_rate = .4f, .look_amp = .4f, .slow = .6f},
-    [PIP_LONELY]      = {"lonely", S(.w = 100, .h = 112, .roll = -.08f, .lid = .18f, .tilt = -.25f, .pw = .46f, .ph = .5f), .gx = -.6f, .gy = .5f, .tint = 0xD4DCE8,
+    [PIP_LONELY]      = {"lonely", .gx = -.6f, .gy = .5f,
                          .look_rate = .4f, .slow = .5f},
-    [PIP_GLOOMY]      = {"gloomy", S(.w = 118, .h = 104, .lid = .5f, .tilt = .02f, .pw = .36f, .ph = .38f), .gy = .45f, .tint = 0x9EA3AA, .look_rate = .3f, .slow = .5f,
+    [PIP_GLOOMY]      = {"gloomy", .gy = .45f, .look_rate = .3f, .slow = .5f,
                          .fx = FX_RAIN},
-    [PIP_DULL]        = {"dull", S(.w = 122, .h = 126, .lid = .35f, .pw = .3f, .ph = .32f), .head_roll = .15f, .lid_asym = .1f, .cross = .7f, .look_rate = .3f,
+    [PIP_DULL]        = {"dull", .head_roll = .15f, .look_rate = .3f,
                          .slow = .6f, .blink = .5f},
-    [PIP_SHY]         = {"shy", S(.w = 112, .h = 124, .roll = -.06f, .lid = .12f, .tilt = -.15f, .smile = .15f, .pw = .44f, .ph = .46f), .gx = -.7f, .gy = .55f,
-                         .head_roll = -.15f, .blush = .9f, .look_rate = .6f, .look_amp = .4f},
-    [PIP_SMUG]        = {"smug", S(.w = 124, .h = 104, .lid = .38f, .tilt = -.06f, .smile = .3f, .pw = .36f, .ph = .38f), .gx = .35f, .gy = -.1f, .head_roll = .14f,
-                         .lid_asym = .08f, .look_rate = .4f, .slow = .2f},
-    [PIP_BORED]       = {"bored", S(.w = 122, .h = 114, .lid = .45f, .tilt = -.04f, .pw = .34f, .ph = .36f), .gx = .5f, .gy = -.5f, .look_rate = .3f, .slow = .5f, .blink = .7f},
-    [PIP_SHOCKED]     = {"shocked", S(.w = 138, .h = 172, .taper = -.08f, .pw = .14f, .ph = .15f), .look_rate = .02f, .look_amp = .05f, .tremble = 1, .blink = .05f,
+    [PIP_SHY]         = {"shy", .gx = -.7f, .gy = .55f,
+                         .head_roll = -.15f, .look_rate = .6f, .look_amp = .4f},
+    [PIP_SMUG]        = {"smug", .gx = .35f, .gy = -.1f, .head_roll = .14f, .look_rate = .4f, .slow = .2f},
+    [PIP_BORED]       = {"bored", .gx = .5f, .gy = -.5f, .look_rate = .3f, .slow = .5f, .blink = .7f},
+    [PIP_SHOCKED]     = {"shocked", .look_rate = .02f, .look_amp = .05f, .tremble = 1, .blink = .05f,
                          .text = "!", .text_color = 0xFFFFFF},
-    [PIP_DISMAYED]    = {"dismayed", S(.w = 118, .h = 146, .roll = -.12f, .lid = .12f, .tilt = -.4f, .pw = .3f, .ph = .32f), .gy = .1f, .look_rate = 2.5f,
+    [PIP_DISMAYED]    = {"dismayed", .gy = .1f, .look_rate = 2.5f,
                          .look_amp = .6f, .tremble = .6f},
-    [PIP_PUZZLED]     = {"puzzled", S(.w = 120, .h = 132, .pw = .36f, .ph = .38f), .gx = .3f, .gy = -.3f, .head_roll = -.22f, .lid_asym = .3f, .size_asym = -.15f,
+    [PIP_PUZZLED]     = {"puzzled", .gx = .3f, .gy = -.3f, .head_roll = -.22f,
                          .look_rate = .5f, .text = "?", .text_color = 0xFFFFFF},
 
-    [PIP_AMAZED]      = {"amazed", S(.w = 132, .h = 160, .taper = -.06f, .pw = .48f, .ph = .5f, .glint = 1), .gy = -.25f, .look_rate = .5f, .look_amp = .4f},
+    [PIP_AMAZED]      = {"amazed", .gy = -.25f, .look_rate = .5f, .look_amp = .4f},
     /* one brow down, the other eye wide, chin up, looking right at you, and a wink now and then */
-    [PIP_CHEEKY]      = {"cheeky", S(.w = 120, .h = 126, .lid = .22f, .tilt = .35f, .smile = .12f, .pw = .36f, .ph = .4f), .gy = -.25f, .head_roll = -.18f,
-                         .lid_asym = -.3f, .size_asym = .1f, .look_rate = 1.2f, .look_amp = .3f, .wink = 2.8f},
-    [PIP_CONTENT]     = {"content", S(.w = 124, .h = 124, .roll = -.06f, .taper = -.1f, .smile = .72f, .pw = .36f, .ph = .38f), .gy = -.3f, .head_roll = .1f, .look_rate = .3f, .slow = .4f, .blink = .6f},
-    [PIP_COMFY]       = {"comfy", S(.w = 124, .h = 118, .lid = .38f, .smile = .2f, .pw = .4f, .ph = .42f), .gy = .1f, .look_rate = .3f, .slow = .6f, .blink = .5f},
+    [PIP_CHEEKY]      = {"cheeky", .gy = -.25f, .head_roll = -.18f, .look_rate = 1.2f, .look_amp = .3f, .wink = 2.8f},
+    [PIP_CONTENT]     = {"content", .gy = -.3f, .head_roll = .1f, .look_rate = .3f, .slow = .4f, .blink = .6f},
+    [PIP_COMFY]       = {"comfy", .gy = .1f, .look_rate = .3f, .slow = .6f, .blink = .5f},
 
     /* looking right at you, the head nods / shakes */
-    [PIP_YES]         = {"yes", S(.w = 120, .h = 130, .taper = -.05f, .smile = .25f, .pw = .42f, .ph = .44f, .glint = .4f), .head_roll = .06f,
-                         .look_rate = .1f, .look_amp = .1f, .nod = .13f},
-    [PIP_NO]          = {"no", S(.w = 118, .h = 120, .roll = .04f, .lid = .2f, .tilt = .2f, .pw = .36f, .ph = .4f), .look_rate = .1f, .look_amp = .1f,
-                         .wag = .2f},
+    [PIP_YES]         = {"yes", .head_roll = .06f,
+                         .look_rate = .1f, .look_amp = .1f},
+    [PIP_NO]          = {"no", .look_rate = .1f, .look_amp = .1f},
 };
-#undef S
 
-static shape_t mood_shape(const mood_def_t *m)
-{
-    shape_t s = m->s;
-    if (!s.w) s.w = 118;
-    if (!s.h) s.h = 138;
-    if (!s.pw) s.pw = .40f;
-    if (!s.ph) s.ph = .44f;
-    return s;
-}
 static float or1(float v) { return v ? v : 1; }
 
 /* Damped spring: zeta < 1 overshoots, which is where the cartoon bounce comes from. */
@@ -154,6 +124,9 @@ static struct {
     bool pending;
     uint32_t last_swap;
     face_t face;
+    pug_motion_t motion;
+    pug_eye_t eyes[2];
+    float motion_seconds, wake_left, blink_preview;
     imu_t imu;
     int mood, shown;
     /* reaction: a mood shown for a while on top of the base mood */
@@ -161,9 +134,7 @@ static struct {
     float react_left, annoy, pet_total, pet_recent;
     const char *react_name;
     bool meet_pending;
-    spring_t shape[2][SHAPE_N];
-    spring_t open, squash, look_x, look_y, head_yaw, head_pitch, head_roll, dizzy;
-    spring_t tint[3], blush, tremble, nod, wag;
+    spring_t squash, look_x, look_y, head_yaw, head_pitch, head_roll, tremble;
     const char *text_shown;
     float wink_t, next_wink;
     /* scene effects */
@@ -252,6 +223,7 @@ static void react(int mood, float secs, const char *name)
     s.react_left = secs;
     s.react_name = name;
     if (!fresh) return; /* petting refreshes the same reaction every frame */
+    if (s.motion.clip == mood) s.motion.clip = -1;
     static const struct { const char *name; int sound; } said[] = {
         {"yum", VOICE_NOM}, {"charging", VOICE_NOM}, {"blown", VOICE_OH}, {"too full", VOICE_BURP}, {"dislikes you", VOICE_HMPH}, {"time's up", VOICE_ALARM},
         {"fed up", VOICE_GROWL}, {"pet", VOICE_PURR}, {"meet", VOICE_HM}, {"face down", VOICE_YAWN}, {"won", VOICE_HAPPY}, {"lost", VOICE_SAD},
@@ -287,7 +259,7 @@ void pip_time(int64_t now, int tz_min)
 
 /* the battery is his dinner: plugged in he cheers up and eats, a little every reading, until the charger goes */
 void pip_shake_ok(bool ok) { s.no_shakes = !ok; }
-void pip_wake_up(void) { s.intro = 0, s.open.x = 0, s.open.v = 0; }
+void pip_wake_up(void) { s.intro = 0; s.motion.clip = -1; }
 
 void pip_battery(int pct, bool charging)
 {
@@ -355,6 +327,7 @@ int pip_display_level(void) { return s.dark ? 0 : pw.dim ? 25 : 100; }
 
 static void light_up(void)
 {
+    if (s.dark || pw.dozed) s.wake_left = 1.15f;
     pw.idle = 0, pw.dozed = pw.dim = false;
     s.dark = false;
     s.dark_in = s.imu.face_down && FEAT(PIP_F_FACEDOWN) ? DARK_AGAIN_S : 0;
@@ -420,7 +393,10 @@ void pip_key(char k)
     for (int i = 0; i < (int)sizeof keys - 1 && i < PIP_MOOD_COUNT; i++)
         if (k == keys[i]) { pip_set_mood(i); s.react_mood = -1; }
     if (k == ' ') { pip_set_mood(s.mood + 1); s.react_mood = -1; }
-    if (k == 'b') blink();
+    if (k == 'b') {
+        blink();
+        if (s.shown == PIP_NEUTRAL) s.blink_preview = .65f;
+    }
     if (k == 'm') meet();
 }
 
@@ -539,28 +515,15 @@ static void effects(int fx, float dt)
     lv_obj_set_pos(s.rain_cloud, SCR / 2 - 85 + (int32_t)(sinf(s.t * 0.7f) * 10), 26); /* the cloud drifts a little */
 }
 
-static void step(float dt, const mood_def_t *m, bool dizzy)
+static void step(float dt, const mood_def_t *m)
 {
     float slow = m->slow;
-    for (int i = 0; i < 2; i++) {
-        shape_t to = mood_shape(m);
-        if (i) to.lid += m->lid_asym;
-        const float *tf = (const float *)&to;
-        for (int j = 0; j < SHAPE_N; j++) spring(&s.shape[i][j], tf[j], 220 * (1 - 0.6f * slow), 0.5f, dt);
-    }
-    spring(&s.open, 1 - m->closed, 30, 1.0f, dt);
     spring(&s.squash, 0, 300, 0.25f, dt);
-    spring(&s.dizzy, dizzy, 20, 1.0f, dt);
-    uint32_t tint = m->tint ? m->tint : 0xFFFFFF;
-    for (int c = 0; c < 3; c++) spring(&s.tint[c], ((tint >> (16 - 8 * c)) & 255) / 255.0f, 20, 1.0f, dt);
-    spring(&s.blush, m->blush, 20, 1.0f, dt);
     spring(&s.tremble, m->tremble, 20, 1.0f, dt);
-    spring(&s.nod, m->nod, 20, 1.0f, dt);
-    spring(&s.wag, m->wag, 20, 1.0f, dt);
-
     /* the eyes jump to the target, the head follows slowly and the eyes counter-rotate */
     float lean = s.eco ? 0 : 1; /* saving energy the eyes hold still instead of rolling with every tilt */
-    float tx = s.tgx + m->gx + s.imu.tilt_x * 1.1f * lean, ty = s.tgy + m->gy + s.imu.tilt_y * 0.9f * lean; /* eyes roll downhill */
+    bool focused = (s.touching && !s.petting) || s.glance_left > 0;
+    float tx = s.tgx + (focused ? 0 : m->gx) + s.imu.tilt_x * 1.1f * lean, ty = s.tgy + (focused ? 0 : m->gy) + s.imu.tilt_y * 0.9f * lean; /* eyes roll downhill */
     tx = fmaxf(-1.2f, fminf(1.2f, tx));
     ty = fmaxf(-1.0f, fminf(1.0f, ty));
     float eye_k = 900 * (1 - 0.85f * slow), head_k = 45 * (1 - 0.7f * slow);
@@ -651,9 +614,9 @@ static void update(float dt)
         wake = moods[PIP_SLEEPY];
         wake.slow = 0.8f, wake.blink = 0.01f, wake.gy = 0.3f;
         if (t < 0.8f) wake.closed = 1;                                        /* still dark */
-        else if (t < 3.0f) wake.closed = 1 - 0.6f * fminf(1, (t - 0.8f) / 1.6f), wake.lid_asym = 0.32f; /* one eye opens more */
+        else if (t < 3.0f) wake.closed = 1 - 0.6f * fminf(1, (t - 0.8f) / 1.6f); /* one eye opens more */
         else if (t < 3.8f) {                                                  /* a shake to wake up */
-            wake.closed = 0.25f, wake.lid_asym = 0.1f, wake.tremble = 3;
+            wake.closed = 0.25f, wake.tremble = 3;
         } else {
             s.intro = -1;
             react(PIP_CHEEKY, 3.0f, "awake");
@@ -712,7 +675,7 @@ static void update(float dt)
     s.tgx = fmaxf(-1.2f, fminf(1.2f, s.tgx));
     s.tgy = fmaxf(-1.0f, fminf(1.0f, s.tgy));
 
-    for (float left = dt; left > 0; left -= 1.0f / 120) step(fminf(left, 1.0f / 120), m, mood == PIP_DIZZY && s.intro < 0);
+    for (float left = dt; left > 0; left -= 1.0f / 120) step(fminf(left, 1.0f / 120), m);
     lv_obj_set_flag(s.canvas, LV_OBJ_FLAG_HIDDEN, s.intro >= 0 && s.intro < 0.8f); /* black until he stirs */
     if (s.intro >= 3.0f) { /* the shake: the head whips side to side, fading out */
         float k = 1 - (s.intro - 3.0f) / 0.8f;
@@ -720,56 +683,49 @@ static void update(float dt)
     }
     s.t += dt;
 
-    float cx = SCR / 2, cy = SCR / 2 + sinf(s.t * (awake ? 1.6f : 0.9f)) * (awake ? 2.5f : 5.0f);
-    float swing = sinf(s.t * 13); /* yes / no: the head swings about twice a second, the pupils stay on you */
-    float hy = s.head_yaw.x + s.wag.x * swing, hp = s.head_pitch.x + s.nod.x * swing, hr = s.head_roll.x;
-    float open = fmaxf(s.open.x, 0) * (1 - shut), sq = s.squash.x;
-    float trem = fmaxf(s.tremble.x, 0), jx = frand(-1, 1) * trem, jy = frand(-1, 1) * trem;
+    /* Shared shake plus a little independent movement in each eye. Keep the
+       simulator's seeded reaction and game sequences independent of visibility. */
+    float trem = fmaxf(s.tremble.x, 0);
+    float jx = frand(-1, 1) * trem, jy = frand(-1, 1) * trem;
+    float eye_x[2], eye_y[2];
     for (int i = 0; i < 2; i++) {
-        float side = i ? 1.0f : -1.0f;
-        shape_t cur;
-        for (int j = 0; j < SHAPE_N; j++) ((float *)&cur)[j] = s.shape[i][j].x;
-        const shape_t *sh = &cur;
-        eye_t *e = &s.face.eye[i];
-        float phi = hy + side * SPREAD;
-        float k = EYE_SCALE * (1 + 0.35f * (cosf(phi) - 0.8525f)); /* cos(SPREAD): the far eye shrinks */
-        float x0 = HEAD_R * sinf(phi), y0 = 240.0f * sinf(hp);
-
-        if (i) k *= 1 + m->size_asym;
-        e->w = sh->w * k * (1 + 0.12f * (1 - open)) * (1 - 0.5f * sq);
-        e->h = sh->h * k * open * (1 + sq) * (i ? 1 - 0.95f * wink : 1);
-        e->depth = sh->w * k * 0.5f; /* flatter discs foreshorten more when turned away */
-        y0 += (sh->h * k - e->h) * 0.25f; /* closing settles toward the lower half */
-        e->x = cx + x0 * cosf(hr) - y0 * sinf(hr) + jx + frand(-0.3f, 0.3f) * trem;
-        e->y = cy + x0 * sinf(hr) + y0 * cosf(hr) + jy + frand(-0.3f, 0.3f) * trem;
-        e->yaw = hy + side * SPREAD * 0.5f;
-        e->pitch = hp;
-        e->roll = hr - side * sh->roll;
-        e->taper = sh->taper;
-        e->lid = sh->lid;
-        e->tilt = -side * sh->tilt;
-        e->smile = sh->smile;
-        /* dizzy: each pupil circles on its own, in opposite directions */
-        float dz = s.dizzy.x * 0.45f, ph = s.t * 9 * side;
-        e->look_x = fmaxf(-0.85f, fminf(0.85f, s.look_x.x - e->yaw + cosf(ph) * dz - side * m->cross));
-        e->look_y = fmaxf(-0.7f, fminf(0.7f, s.look_y.x - hp + sinf(ph) * dz));
-        e->pw = sh->pw;
-        e->ph = sh->ph;
-        e->square = sh->square;
-        e->heart = sh->heart;
-        e->glint = sh->glint;
-        e->spiral = sh->spiral;
-        e->veins = sh->veins;
-        e->wet = sh->wet;
-        e->wobble = 0.022f * fminf(e->w, e->h) * 0.5f;
-        e->wob_t = s.t + i * 7.3f;
-
+        eye_x[i] = frand(-.3f, .3f) * trem;
+        eye_y[i] = frand(-.3f, .3f) * trem;
     }
-
-    s.face.color = lv_color_to_u16(lv_color_make((uint8_t)(fminf(fmaxf(s.tint[0].x, 0), 1) * 255),
-                                                 (uint8_t)(fminf(fmaxf(s.tint[1].x, 0), 1) * 255),
-                                                 (uint8_t)(fminf(fmaxf(s.tint[2].x, 0), 1) * 255)));
-    s.face.blush = fmaxf(s.blush.x, 0);
+    if (!s.dark && !(s.intro >= 0 && s.intro < .8f)) {
+        int clip = mood;
+        float seconds = 5;
+        bool following = (s.touching && !s.petting) || s.glance_left > 0;
+        if (s.intro >= 0 || s.wake_left > 0) {
+            clip = PUG_EYE_WAKE;
+            seconds = s.intro >= 0 ? 3.0f : 1.15f;
+        } else if ((s.dark_in > 0 && s.dark_in <= 1.3f) ||
+                   (pw.after > 0 && !pw.hold && pw.idle >= pw.after - fminf(1.3f, pw.after * .5f))) {
+            clip = PUG_EYE_SETTLE;
+            seconds = s.dark_in > 0 ? s.dark_in : pw.after - pw.idle;
+        } else if (following && awake) {
+            clip = PUG_EYE_GLANCE;
+        } else if (s.blink_preview > 0 && mood == PIP_NEUTRAL) {
+            clip = PUG_EYE_BLINK;
+            seconds = .65f;
+        } else if (s.react_mood >= 0 && isfinite(s.react_left)) {
+            seconds = fmaxf(.25f, fminf(s.react_left, 5));
+        }
+        s.wake_left = fmaxf(0, s.wake_left - dt);
+        s.blink_preview = fmaxf(0, s.blink_preview - dt);
+        if (s.motion.clip != clip || s.motion_seconds <= 0) s.motion_seconds = fmaxf(.05f, seconds);
+        float tx = s.eco ? 0 : s.imu.tilt_x;
+        float ty = s.eco ? 0 : s.imu.tilt_y;
+        float gx = following ? s.look_x.x : tx, gy = following ? 1.67f * s.look_y.x : ty;
+        float hx = following ? s.head_yaw.x : tx, hy = following ? s.head_pitch.x : ty;
+        /* Glance can also be a notification. Track its actual screen position. */
+        pug_motion(&s.motion, s.eyes, clip, dt, s.motion_seconds, SCR, shut, wink, gx, gy, hx, hy, s.intro >= 3.0f ? s.head_roll.x : .18f * tx, s.squash.x);
+        for (int i = 0; i < 2; i++) {
+            s.face.pug[i] = s.eyes[i];
+            s.face.pug[i].x += jx + eye_x[i];
+            s.face.pug[i].y += jy + eye_y[i];
+        }
+    }
     /* the screen is dark: no rain, no bobbing "?" - they would keep LVGL drawing for nobody */
     effects(s.dark ? FX_NONE : m->fx, dt);
     const char *text = s.dark ? NULL : m->text;
@@ -783,20 +739,6 @@ static void update(float dt)
     if (text) {
         float bob = mood == PIP_SWEARING ? 0 : sinf(s.t * 3) * 6;
         lv_obj_align(s.text, LV_ALIGN_TOP_MID, (int)(jx * 2), 48 + (int)(bob + jy * 2));
-    }
-
-    /* keep the eyes inside the round screen: they move as a pair, so the one that hits the rim stops both */
-    for (int pass = 0; pass < 3; pass++) {
-        float mx = 0, my = 0, worst = 0;
-        for (int i = 0; i < 2; i++) {
-            eye_t *e = &s.face.eye[i];
-            float dx = e->x - SCR / 2, dy = e->y - SCR / 2, d = sqrtf(dx * dx + dy * dy) + 1e-3f;
-            float ea = e->w * 0.5f * (1 + fabsf(e->taper)), eb = e->h * 0.5f;
-            float over = d + sqrtf(ea * dx * ea * dx + eb * dy * eb * dy) / d - (SCR / 2 - 8);
-            if (over > worst) { worst = over; mx = -dx / d * over; my = -dy / d * over; }
-        }
-        if (worst <= 0) break;
-        for (int i = 0; i < 2; i++) s.face.eye[i].x += mx, s.face.eye[i].y += my;
     }
 }
 
@@ -864,19 +806,14 @@ static void dev_paint(uint16_t *px, const face_rect_t *clip)
     memcpy(dev_clip, clip, sizeof dev_clip);
     uint16_t green = dev_ink(DEV_GREEN), white = dev_ink(0xFFFFFF), pink = dev_ink(DEV_PINK);
     for (int i = 0; i < 2; i++) {
-        const eye_t *eye = &s.face.eye[i];
-        float a = eye->w * 0.5f, b = eye->h * 0.5f, c = cosf(eye->roll), sn = sinf(eye->roll), px0 = 0, py0 = 0;
-        for (int k = 0; k <= 32; k++) { /* the outline the shape springs toward */
-            float t = k * 6.2831853f / 32, x = cosf(t) * a, y = sinf(t) * b;
-            float X = eye->x + x * c - y * sn, Y = eye->y + x * sn + y * c;
-            if (k) dev_line(px0, py0, X, Y, green, true);
-            px0 = X, py0 = Y;
+        const pug_eye_t *pug = &s.face.pug[i];
+        if (pug->width > 0) {
+            float gx = pug->x + pug->pupil_x, gy = pug->y + pug->pupil_y;
+            dev_line(pug->x, pug->y, gx, gy, green, false);
+            dev_line(gx - 7, gy, gx + 7, gy, white, false);
+            dev_line(gx, gy - 7, gx, gy + 7, white, false);
+            continue;
         }
-        float ly = eye->y - b + eye->lid * eye->h; /* the lid */
-        dev_line(eye->x - a, ly - eye->tilt * a, eye->x + a, ly + eye->tilt * a, green, true);
-        float gx = eye->x + sinf(eye->look_x) * a, gy = eye->y + sinf(eye->look_y) * b; /* the gaze */
-        dev_line(eye->x, eye->y, gx, gy, white, false);
-        dev_line(gx - 8, gy, gx + 8, gy, white, false), dev_line(gx, gy - 8, gx, gy + 8, white, false);
     }
     for (int i = 0; i < 4; i++) { /* what the renderer repainted */
         const face_rect_t *r = &clip[i];
@@ -891,7 +828,7 @@ static void dev_text(void)
     static const char *const why[] = {"сон", "карточка дня", "тело", "послевкусие", "нужда", "ночь", "занят", "палитра"};
     pet_why_t w;
     pet_mood_why(&s.pet, s.tz, &w);
-    char t[160], b[200];
+    char t[160], b[320];
     snprintf(t, sizeof t, "DEV MODE\n%.0f к/с  кадр %.0f мс\n%s%s%s  <- %s", dev.fps, s.frame_ms, moods[s.shown].name,
              s.react_mood >= 0 ? " / " : "", s.react_mood >= 0 ? s.react_name : "", w.kind >= 0 && w.kind < 8 ? why[w.kind] : "?");
     snprintf(b, sizeof b, "наклон %+.1f %+.1f\nтряска %.1f  мик %.0f дБ  бат %d%%%s%s", s.imu.tilt_x, s.imu.tilt_y, s.imu.energy,
@@ -974,33 +911,21 @@ void pip_frames(unsigned *drawn, unsigned *skipped) { *drawn = still.drawn, *ski
 
 static bool close_to(float a, float b, float tol) { return fabsf(a - b) <= tol; }
 
-static bool eye_still(const eye_t *a, const eye_t *b)
+static bool pug_eye_still(const pug_eye_t *a, const pug_eye_t *b)
 {
-    const float px = 0.3f, rad = 0.003f, frac = 0.002f;
-    if (!close_to(a->x, b->x, px) || !close_to(a->y, b->y, px) || !close_to(a->w, b->w, px) || !close_to(a->h, b->h, px) ||
-        !close_to(a->depth, b->depth, px))
-        return false;
-    if (!close_to(a->yaw, b->yaw, rad) || !close_to(a->pitch, b->pitch, rad) || !close_to(a->roll, b->roll, rad) ||
-        !close_to(a->look_x, b->look_x, rad) || !close_to(a->look_y, b->look_y, rad) || !close_to(a->tilt, b->tilt, rad))
-        return false;
-    if (!close_to(a->taper, b->taper, frac) || !close_to(a->lid, b->lid, frac) || !close_to(a->smile, b->smile, frac) ||
-        !close_to(a->pw, b->pw, frac) || !close_to(a->ph, b->ph, frac) || !close_to(a->square, b->square, frac) ||
-        !close_to(a->heart, b->heart, frac) || !close_to(a->glint, b->glint, frac) || !close_to(a->spiral, b->spiral, frac) ||
-        !close_to(a->veins, b->veins, frac) || !close_to(a->wet, b->wet, frac) || !close_to(a->wobble, b->wobble, 0.05f))
-        return false;
-    /* the living outline moves on its own clock (face.c: harmonics at 1.3, 1.7 and 2.3 rad/s weighted .3/.5/.2, so the
-       rim moves at most 1.7 * wobble px per second of wob_t): redraw once it has moved a fraction of a pixel. The
-       spiral and the tears run on the same clock faster: while they show, every frame is new. */
-    if (a->spiral > frac || a->wet > frac) return a->wob_t == b->wob_t;
-    return fmaxf(a->wobble, b->wobble) * 1.7f * fabsf(a->wob_t - b->wob_t) <= px;
+    const float px = .20f, shape = .004f;
+    return close_to(a->x, b->x, px) && close_to(a->y, b->y, px) &&
+           close_to(a->width, b->width, px) && close_to(a->height, b->height, px) &&
+           close_to(a->opening, b->opening, shape) && close_to(a->slope, b->slope, shape) &&
+           close_to(a->tilt, b->tilt, shape) && close_to(a->smile, b->smile, shape) &&
+           close_to(a->sleepy, b->sleepy, shape) && close_to(a->blink, b->blink, shape) &&
+           close_to(a->pupil_x, b->pupil_x, px) && close_to(a->pupil_y, b->pupil_y, px) &&
+           close_to(a->pupil_size, b->pupil_size, px);
 }
 
 static bool face_still(const face_t *a, const face_t *b)
 {
-    return a->color == b->color && a->pupil_color == b->pupil_color && a->heart_color == b->heart_color &&
-           a->blush_color == b->blush_color && a->vein_color == b->vein_color && a->water_color == b->water_color &&
-           close_to(a->shading, b->shading, 0.004f) && close_to(a->blush, b->blush, 0.004f) && eye_still(&a->eye[0], &b->eye[0]) &&
-           eye_still(&a->eye[1], &b->eye[1]);
+    return pug_eye_still(&a->pug[0], &b->pug[0]) && pug_eye_still(&a->pug[1], &b->pug[1]);
 }
 
 /* true: skip this frame, the screen already shows these eyes */
@@ -1122,18 +1047,6 @@ void pip_create(lv_obj_t *parent)
     lv_obj_add_event_cb(s.canvas, touch_cb, LV_EVENT_PRESS_LOST, NULL);
     dev_create(parent); /* over the canvas */
 
-    s.face.color = 0xFFFF;
-    s.face.pupil_color = 0x18C3; /* #1C1C1C: a touch above black so a pupil at the rim still reads on AMOLED */
-    s.face.heart_color = 0xFA2F; /* #FF4479 */
-    s.face.shading = 0; /* flat whites: the soft shadow crescent cost a third of the ESP32 frame */
-    s.face.blush_color = 0xFBD4; /* #FF7AA0 */
-    shape_t start = mood_shape(&moods[0]);
-    for (int i = 0; i < 2; i++)
-        for (int j = 0; j < SHAPE_N; j++) s.shape[i][j].x = ((const float *)&start)[j];
-    for (int c = 0; c < 3; c++) s.tint[c].x = 1;
-
-    s.face.vein_color = 0xD9A7;  /* #D8343A */
-    s.face.water_color = 0xAEDF; /* #A8D8FF */
     s.wink_t = -1;
 
     s.rain_cloud = sprite(parent, 170, 80, doodle_rain_cloud);
@@ -1157,7 +1070,6 @@ void pip_create(lv_obj_t *parent)
     s.text = lv_label_create(parent);
     lv_obj_set_style_text_font(s.text, &lv_font_montserrat_48, 0);
     lv_label_set_text(s.text, "");
-    s.open.x = 1;
     s.react_mood = -1;
     s.auto_mood = true;
     s.blink_t = -1;

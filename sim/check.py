@@ -13,19 +13,22 @@ def run(events, secs=1.5, name="x"):
     out = subprocess.run([sim, "--out", path, "--secs", str(secs), "--events", events],
                          check=True, capture_output=True, text=True).stdout
     status = dict(re.findall(r"(\w+)=(\S*)", out.splitlines()[-1]))
-    # brightness = the strongest channel, so tinted eyes (red rage, green envy) still count as eyes
     rgb = Image.open(path).convert("RGB")
     r, g, b = rgb.split()
-    from PIL import ImageChops
-    return ImageChops.lighter(ImageChops.lighter(r, g), b), status
+    brightness = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    brightness.rgb = rgb
+    return brightness, status
 
 def pupils(img):
-    """centroid of the dark-grey pupil pixels (#1C1C1C), which is where Pip is looking"""
-    g = lambda x, y: 15 < img.getpixel((x, y)) < 45
-    # solid patches only: the antialiased rims of the white eyes pass through the same greys for a pixel or two
-    inside = lambda x, y: (x - 233) ** 2 + (y - 233) ** 2 < 225 ** 2  # the bezel around the glass is grey too
-    pts = [(x, y) for y in range(3, 463, 2) for x in range(3, 463, 2) if inside(x, y) and all(g(x + dx, y + dy) for dx, dy in
-           ((0, 0), (3, 0), (-3, 0), (0, 3), (0, -3)))]
+    """Centroid of the pale pink pupils, separated from the darker pink eyelids."""
+    rgb = img.rgb.load()
+    def pupil(x, y):
+        r, g, b = rgb[x, y]
+        return r >= 238 and 174 <= g <= 222 and g + 8 <= b <= 240
+    pts = [(x, y) for y in range(80, 385, 2) for x in range(46, 420, 2)
+           if pupil(x, y) and pupil(x + 2, y) and pupil(x, y + 2)]
+    if not pts:
+        return float("nan"), float("nan")
     return sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
 
 def eyes(img):

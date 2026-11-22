@@ -568,8 +568,11 @@ void (*face_parallel)(void (*job)(void *ctx, int y0, int y1), void *ctx, int y0,
 void (*face_start)(face_t *f, uint16_t *buf, int w, int h);
 volatile int face_busy;
 
+#include "pug_draw.inc"
+
 face_rect_t face_draw(face_t *f, uint16_t *buf, int w, int h)
 {
+    if (f->pug[0].width > 0 && h <= MAX_W) return pug_draw(f, buf, w, h);
     static frame_t fr; /* one frame at a time */
     face_rect_t dirty = {0, 0, -1, -1}, none = {0, 0, -1, -1};
     fr.f = f, fr.buf = buf, fr.w = w, fr.h = h;

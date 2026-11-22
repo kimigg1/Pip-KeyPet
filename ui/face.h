@@ -3,6 +3,7 @@
    plus flat 2D cuts (lid, smile) for expressions. */
 #pragma once
 #include <stdint.h>
+#include "pug_motion.h"
 
 typedef struct {
     float x, y;              /* center on screen, px */
@@ -27,6 +28,7 @@ typedef struct { int x1, y1, x2, y2; } face_rect_t; /* inclusive; empty when x2 
 
 typedef struct {
     eye_t eye[2];
+    pug_eye_t pug[2];             /* if width > 0, draw Puglik eyes */
     uint16_t color, pupil_color, heart_color; /* RGB565 */
     float shading;               /* strength of the soft shadow crescent on the lower right, 0 = flat */
     float blush;                 /* pink cheeks under the eyes, 0..1 */
