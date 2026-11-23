@@ -434,7 +434,7 @@ void pip_imu(float ax, float ay, float az, float dt)
 
 void pip_get_info(pip_info_t *o)
 {
-    *o = (pip_info_t){moods[s.shown].name, s.react_mood >= 0 ? s.react_name : "", (int)s.pet.steps_today,
+    *o = (pip_info_t){moods[s.shown >= 0 ? s.shown : s.mood].name, s.react_mood >= 0 ? s.react_name : "", (int)s.pet.steps_today,
                       s.imu.tilt_x, s.imu.tilt_y, s.imu.energy, s.imu.face_down, s.frame_ms,
                       s.pet.food, s.pet.energy, s.pet.fun, s.pet.love, s.pet.walk, s.pet.day_mood,
                       s.pet.asleep, s.auto_mood, pet_hour(s.pet.last, s.tz)};
@@ -692,7 +692,8 @@ static void update(float dt)
         eye_x[i] = frand(-.3f, .3f) * trem;
         eye_y[i] = frand(-.3f, .3f) * trem;
     }
-    if (!s.dark && !(s.intro >= 0 && s.intro < .8f)) {
+    bool face_visible = !s.dark && (!pip_still_skip_on() || lv_obj_get_screen(s.canvas) == lv_screen_active());
+    if (face_visible && !(s.intro >= 0 && s.intro < .8f)) {
         int clip = mood;
         float seconds = 5;
         bool following = (s.touching && !s.petting) || s.glance_left > 0;
@@ -727,8 +728,8 @@ static void update(float dt)
         }
     }
     /* the screen is dark: no rain, no bobbing "?" - they would keep LVGL drawing for nobody */
-    effects(s.dark ? FX_NONE : m->fx, dt);
-    const char *text = s.dark ? NULL : m->text;
+    effects(face_visible ? m->fx : FX_NONE, dt);
+    const char *text = face_visible ? m->text : NULL;
 
     /* text above the eyes: swearing shakes, a question mark bobs */
     if (text != s.text_shown) {
@@ -946,6 +947,7 @@ static void tick_cb(lv_timer_t *t)
     update(fminf(el / 1000.0f, 0.1f));
     if (s.dark || lv_obj_get_screen(s.canvas) != lv_screen_active()) { /* dark, or an app is open: keep living, skip drawing */
         s.last_swap = lv_tick_get(); /* and the time away is no slow frame */
+        lv_timer_set_period(t, FRAME_MS); /* a background draw may have left the timer at 4 ms */
         still.have = false;          /* back on screen: draw the first frame whatever it is */
         return;
     }

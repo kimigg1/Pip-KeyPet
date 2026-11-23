@@ -1,5 +1,6 @@
 #include "voice.h"
 #include <math.h>
+#include <stdatomic.h>
 #include <string.h>
 
 #define MAX_SYL 14
@@ -24,7 +25,8 @@ static struct {
     int rate;
     float volume;
     phrase_t cur;
-    volatile int pending; /* set by voice_say from the UI side, picked up by the audio side */
+    atomic_int pending; /* set by voice_say from the UI side, picked up by the audio side */
+    atomic_bool playing;
     int i;                /* current syllable, == cur.n when idle */
     float t, phase, low, band;
     uint32_t rng, noise;
@@ -118,11 +120,18 @@ static void compose(phrase_t *p, int sound)
     }
 }
 
-void voice_init(int rate) { v.rate = rate; v.i = v.cur.n = 0; v.rng = 0x1234567u; v.noise = 99; }
-void voice_say(int sound) { if (sound >= 0 && sound < VOICE_COUNT) v.pending = sound; }
+void voice_init(int rate) { v.rate = rate; v.i = v.cur.n = 0; atomic_store(&v.playing, false); v.rng = 0x1234567u; v.noise = 99; }
+static void (*wake_audio)(void);
+void voice_on_request(void (*wake)(void)) { wake_audio = wake; }
+void voice_say(int sound)
+{
+    if (sound < 0 || sound >= VOICE_COUNT) return;
+    atomic_store(&v.pending, sound);
+    if (wake_audio) wake_audio();
+}
 void voice_set_volume(float vol) { v.volume = vol < 0 ? 0 : vol > 1 ? 1 : vol; }
 float voice_volume(void) { return v.volume; }
-bool voice_busy(void) { return v.pending >= 0 || v.i < v.cur.n; }
+bool voice_busy(void) { return atomic_load(&v.pending) >= 0 || atomic_load(&v.playing); }
 
 const char *voice_name(int sound)
 {
@@ -133,8 +142,8 @@ const char *voice_name(int sound)
 
 bool voice_render(int16_t *out, int n)
 {
-    int sound = v.pending;
-    if (sound >= 0) { v.pending = -1; compose(&v.cur, sound); v.i = 0; v.t = 0; }
+    int sound = atomic_exchange(&v.pending, -1);
+    if (sound >= 0) { atomic_store(&v.playing, true); compose(&v.cur, sound); v.i = 0; v.t = 0; }
     bool loud = false;
     const float dt = 1.0f / v.rate;
     for (int k = 0; k < n; k++) {
@@ -168,5 +177,6 @@ bool voice_render(int16_t *out, int n)
         out[k] = (int16_t)(y * 32000);
         if (fabsf(y) > 0.01f) loud = true;
     }
+    atomic_store(&v.playing, v.i < v.cur.n);
     return loud;
 }

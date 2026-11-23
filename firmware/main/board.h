@@ -15,6 +15,7 @@ void debug_start(void);
 void settings_save(void);       /* power, features, brightness, privacy into NVS */
 /* puglik's switches, each can bring the original behaviour back: "still" skip unchanged face frames, "lsleep" let the
    chip sleep between frames while lit, "bt" the radio's slow pace. Kept in NVS with the settings. */
+void puglik_set_eco(bool on);
 void puglik_option(const char *name, bool on);
 extern bool puglik_lit_sleep;
 extern bool puglik_sense_save; /* "sense": gyroscope only for the remote, sensors 25/s while dark, mic only with the face lit */

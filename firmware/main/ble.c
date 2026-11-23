@@ -699,8 +699,8 @@ static bool up, quiet; /* the host started; asleep in energy saving: off the air
 
 void ble_quiet(bool q)
 {
-    if (!up) return;
     quiet = q;
+    if (!up) return;
     if (!q) { adv_fast(), advertise(); ESP_LOGI(TAG, "awake: advertising again"); return; }
     ble_gap_adv_stop();
     const uint16_t cs[] = {b.conn, host_conn, dbg_conn, pending, pending2}; /* the iPhone reconnects by itself when we are back */
@@ -757,6 +757,7 @@ static void on_sync(void)
 {
     ble_hs_id_infer_auto(0, &b.own_addr);
     gatt_layout_check();
+    up = true;
     advertise();
     ESP_LOGI(TAG, "advertising as Pip");
 }
@@ -799,5 +800,4 @@ void ble_start(void)
     phone_on_host(host_cmd);
     hosts_load(); /* the computers we know */
     nimble_port_freertos_init(host_task);
-    up = true;
 }

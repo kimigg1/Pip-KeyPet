@@ -93,9 +93,18 @@ static void privacy_load(void)
 
 /* The owner's settings and profile (the badge, the QR links), kept in NVS: what the panel changes */
 static int bright = 60; /* the panel's full brightness, % (puglik: 60 by default, the original had 80) */
-static volatile bool bright_changed; /* the panel task applies it */
+enum { PANEL_SETTINGS = 1, PANEL_FRAME = 2 };
+static TaskHandle_t panel_worker;
 int settings_brightness(void) { return bright; }
-void settings_bright(int pct) { bright = pct < 10 ? 10 : pct > 100 ? 100 : pct, bright_changed = true; }
+void settings_bright(int pct)
+{
+    bright = pct < 10 ? 10 : pct > 100 ? 100 : pct;
+    xTaskNotify(panel_worker, PANEL_SETTINGS, eSetBits);
+}
+
+enum { SAVE_STILL = 1, SAVE_LIT = 2, SAVE_BT = 4, SAVE_SENSORS = 8, SAVE_PANEL = 16, SAVE_ALL = 31 };
+static uint8_t preferred_flags = SAVE_ALL;
+static bool preferred_eco;
 
 void settings_save(void)
 {
@@ -106,12 +115,12 @@ void settings_save(void)
     nvs_set_i16(h, "power", (int16_t)pip_power_after());
     nvs_set_u8(h, "feat", feat);
     nvs_set_u8(h, "bright", (uint8_t)bright);
-    nvs_set_u8(h, "eco", pip_eco_on());
+    nvs_set_u8(h, "eco", preferred_eco);
     nvs_set_u8(h, "chg", (uint8_t)puglik_charge_code); /* puglik */
     nvs_set_u8(h, "mode", (uint8_t)puglik_mode);
     nvs_set_u8(h, "autoeco", (uint8_t)puglik_autoeco);
     nvs_set_u8(h, "radio", !puglik_radio_off);
-    nvs_set_u8(h, "puglik", (uint8_t)(pip_still_skip_on() | puglik_lit_sleep << 1 | puglik_bt_save << 2 | puglik_sense_save << 3 | puglik_panel_sleep << 4)); /* puglik's switches, 1 = on */
+    nvs_set_u8(h, "puglik", preferred_flags);
     nvs_set_i8(h, "privacy", (int8_t)phone_privacy());
     nvs_commit(h);
     nvs_close(h);
@@ -126,41 +135,59 @@ int puglik_mode = 1;
 int puglik_autoeco = 20;
 bool puglik_radio_off; /* puglik: "without a phone": Bluetooth off the air entirely (the USB panel still works) */ /* %: below it, not charging, "Экономия" comes on by itself until the charger (0: never) */
 static bool autoeco_on;
-static void puglik_flags(bool on)
+/* Low battery temporarily overrides the user's choices, including across settings saves. */
+static void apply_power_settings(void)
 {
-    pip_still_skip(on);
-    puglik_lit_sleep = puglik_bt_save = puglik_sense_save = puglik_panel_sleep = on;
+    uint8_t flags = autoeco_on ? SAVE_ALL : preferred_flags;
+    pip_eco(autoeco_on || preferred_eco);
+    pip_still_skip(flags & SAVE_STILL);
+    puglik_lit_sleep = (flags & SAVE_LIT) != 0;
+    puglik_bt_save = (flags & SAVE_BT) != 0;
+    puglik_sense_save = (flags & SAVE_SENSORS) != 0;
+    puglik_panel_sleep = (flags & SAVE_PANEL) != 0;
     pm_reapply = true;
+}
+
+void puglik_set_eco(bool on)
+{
+    preferred_eco = on;
+    apply_power_settings();
 }
 void puglik_set_mode(int m)
 {
     puglik_mode = m < 0 ? 0 : m > 2 ? 2 : m;
     autoeco_on = false;
-    pip_eco(puglik_mode == 0);
-    puglik_flags(puglik_mode != 2);
+    preferred_eco = puglik_mode == 0;
+    preferred_flags = puglik_mode == 2 ? 0 : SAVE_ALL;
+    apply_power_settings();
     ESP_LOGI(TAG, "mode %d", puglik_mode);
 }
 void puglik_battery_watch(int pct, bool charging) /* under the UI lock */
 {
-    if (!autoeco_on && !charging && pct >= 0 && pct <= puglik_autoeco && puglik_mode != 0) {
+    if (!autoeco_on && puglik_autoeco > 0 && !charging && pct >= 0 && pct <= puglik_autoeco && puglik_mode != 0) {
         autoeco_on = true;
-        pip_eco(true), puglik_flags(true);
+        apply_power_settings();
         pip_react(PIP_TIRED, 4, "low battery"); /* he says so: tired eyes for a moment */
         ESP_LOGI(TAG, "battery %d%%: saving energy until the charger", pct);
-    } else if (autoeco_on && charging) {
+    } else if (autoeco_on && (charging || puglik_autoeco == 0)) {
         autoeco_on = false;
-        pip_eco(puglik_mode == 0), puglik_flags(puglik_mode != 2);
+        apply_power_settings();
         ESP_LOGI(TAG, "charging: back to mode %d", puglik_mode);
     }
 }
 bool puglik_autoeco_on(void) { return autoeco_on; }
 void puglik_option(const char *name, bool on)
 {
-    if (!strcmp(name, "still")) pip_still_skip(on);
-    else if (!strcmp(name, "lsleep")) puglik_lit_sleep = on, pm_reapply = true;
-    else if (!strcmp(name, "sense")) puglik_sense_save = on;
-    else if (!strcmp(name, "panel")) puglik_panel_sleep = on;
-    else if (!strcmp(name, "bt")) puglik_bt_save = on; /* takes effect on the next link and advertising round */
+    uint8_t flag;
+    if (!strcmp(name, "still")) flag = SAVE_STILL;
+    else if (!strcmp(name, "lsleep")) flag = SAVE_LIT;
+    else if (!strcmp(name, "sense")) flag = SAVE_SENSORS;
+    else if (!strcmp(name, "panel")) flag = SAVE_PANEL;
+    else if (!strcmp(name, "bt")) flag = SAVE_BT;
+    else return;
+    if (on) preferred_flags |= flag;
+    else preferred_flags &= ~flag;
+    apply_power_settings();
     ESP_LOGI(TAG, "puglik %s %s", name, on ? "on" : "off");
 }
 
@@ -183,7 +210,7 @@ static void settings_load(void)
         if (nvs_get_u8(h, "feat", &feat) == ESP_OK)
             for (int f = 0; f < PIP_F_COUNT && f < 8; f++) pip_feature(f, feat >> f & 1);
         if (nvs_get_u8(h, "bright", &b) == ESP_OK) bright = b < 10 ? 10 : b > 100 ? 100 : b;
-        if (nvs_get_u8(h, "eco", &eco) == ESP_OK) pip_eco(eco);
+        if (nvs_get_u8(h, "eco", &eco) == ESP_OK) preferred_eco = eco != 0;
         uint8_t pl, chg;
         if (nvs_get_u8(h, "chg", &chg) == ESP_OK) puglik_charge_code = chg;
         uint8_t md, ae;
@@ -191,10 +218,11 @@ static void settings_load(void)
         uint8_t ro;
         if (nvs_get_u8(h, "radio", &ro) == ESP_OK) puglik_radio_off = !ro;
         if (nvs_get_u8(h, "mode", &md) == ESP_OK) puglik_mode = md; /* its switches come from "puglik" below */
-        if (nvs_get_u8(h, "puglik", &pl) == ESP_OK) pip_still_skip(pl & 1), puglik_lit_sleep = pl >> 1 & 1, puglik_bt_save = pl >> 2 & 1, puglik_sense_save = pl >> 3 & 1, puglik_panel_sleep = pl >> 4 & 1;
+        if (nvs_get_u8(h, "puglik", &pl) == ESP_OK) preferred_flags = pl & SAVE_ALL;
         if (nvs_get_blob(h, "profile", &profile, &n) != ESP_OK || n != sizeof profile) n = 0; /* a size of its own: the defaults stay */
         nvs_close(h);
     }
+    apply_power_settings();
     profile_on_change(profile_save);
 }
 
@@ -272,12 +300,13 @@ static bool qmi_init(i2c_master_bus_handle_t bus)
     return false;
 }
 
-static bool qmi_read(float a[3], float g[3]) /* accel in g, gyro in deg/s, both in device axes (the gyro turns with the chip too) */
+static bool qmi_read(float a[3], float g[3], bool gyro) /* accel in g, gyro in deg/s, both in device axes (the gyro turns with the chip too) */
 {
     uint8_t reg = QMI_AX_L, raw[12];
-    if (i2c_master_transmit_receive(qmi, &reg, 1, raw, 12, 50) != ESP_OK) return false;
-    float v[6];
-    for (int i = 0; i < 6; i++) v[i] = (int16_t)(raw[2 * i] | raw[2 * i + 1] << 8) / (i < 3 ? QMI_LSB_PER_G : QMI_LSB_PER_DPS);
+    const int axes = gyro ? 6 : 3;
+    if (i2c_master_transmit_receive(qmi, &reg, 1, raw, axes * 2, 50) != ESP_OK) return false;
+    float v[6] = {0};
+    for (int i = 0; i < axes; i++) v[i] = (int16_t)(raw[2 * i] | raw[2 * i + 1] << 8) / (i < 3 ? QMI_LSB_PER_G : QMI_LSB_PER_DPS);
     for (int i = 0; i < 3; i++) a[i] = AXIS[i].sign * v[AXIS[i].src], g[i] = AXIS[i].sign * v[3 + AXIS[i].src];
     return true;
 }
@@ -312,7 +341,7 @@ static bool pmu_init(i2c_master_bus_handle_t bus)
     i2c_device_config_t cfg = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = 0x34, .scl_speed_hz = 400000};
     if (i2c_master_bus_add_device(bus, &cfg, &pmu) != ESP_OK) return false;
     int g = pmu_get(AXP_GAUGE_CTRL), adc = pmu_get(AXP_ADC_CTRL), irq = pmu_get(AXP_IRQ_EN2);
-    if (g < 0) return false;
+    if (g < 0 || adc < 0 || irq < 0) return false;
     pmu_set(AXP_GAUGE_CTRL, (uint8_t)(g | 0x08));
     pmu_set(AXP_ADC_CTRL, (uint8_t)(adc | 0x01));
     pmu_set(AXP_IRQ_EN2, (uint8_t)(irq | 0x08));
@@ -325,6 +354,7 @@ static bool pmu_init(i2c_master_bus_handle_t bus)
 
 void puglik_charge_apply(void)
 {
+    if (!pmu) return;
     int was = pmu_get(AXP_CHG_CURRENT);
     if (was < 0) return;
     if (puglik_charge_code > 0 && puglik_charge_code <= 16) pmu_set(AXP_CHG_CURRENT, (uint8_t)((was & ~0x1F) | puglik_charge_code));
@@ -337,13 +367,13 @@ static void pmu_battery(void)
 {
     int s1 = pmu_get(AXP_STATUS1), s2 = pmu_get(AXP_STATUS2), pct = pmu_get(AXP_BAT_PERCENT);
     int vh = pmu_get(AXP_VBAT_H), vl = pmu_get(AXP_VBAT_H + 1);
-    if (s1 < 0) return;
+    if (s1 < 0 || s2 < 0) return;
     bool present = s1 & 0x08, charging = s2 >= 0 && ((s2 >> 5) & 0x03) == 0x01;
     bat.pct = present && pct >= 0 && pct <= 100 ? pct : -1, bat.charging = charging, bat.usb = s1 & 0x20;
     bat.mv = present && vh >= 0 && vl >= 0 ? (vh & 0x3F) << 8 | vl : 0;
     shell_battery(bat.pct, charging);
     gb_battery(bat.pct, charging); /* puglik: Gadgetbridge shows Pip's battery */
-    puglik_battery_watch(bat.pct, charging);
+    puglik_battery_watch(bat.pct, bat.usb || charging);
 }
 
 /* ---------- the battery log: a row a minute in flash, to measure what a charge lasts ----------
@@ -459,7 +489,7 @@ static void sensors_task(void *arg)
     bool power = pmu_init(bsp_i2c_get_handle());
     if (!power) ESP_LOGW(TAG, "AXP2101 not answering: no battery level, no PWR key");
     int64_t last_bat = 0, last_batlog = esp_timer_get_time();
-    int lit = 0, ticks = 0;
+    int64_t lit_us = 0;
     bool ble_off = false, lit_held = true;
     batlog_load();
     gpio_config_t io = {.pin_bit_mask = 1ULL << BOOT_GPIO, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE};
@@ -471,10 +501,11 @@ static void sensors_task(void *arg)
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(puglik_sense_save && !panel_want ? 40 : 20)); /* puglik: 25 a second while dark, 50 lit */
         int64_t now = esp_timer_get_time();
+        if (panel_lit > 0) lit_us += now - last;
         float dt = (now - last) / 1e6f, a[3], g[3];
         last = now;
         int boot = gpio_get_level(BOOT_GPIO);
-        bool have_a = imu && qmi_read(a, g), pwr = power && pmu_pwr_pressed();
+        bool have_a = imu && qmi_read(a, g, gyro_on), pwr = power && pmu_pwr_pressed();
 
         ui_lock();
         static bool real_time;
@@ -484,9 +515,10 @@ static void sensors_task(void *arg)
             const pet_t *pet = pip_pet_state(&n);
             if (pet->last < 1735689600) pip_pet_rebase(time(NULL)); /* he lived on a made-up clock: no jump in age */
         }
-        if (have_a) shell_imu(a[0], a[1], a[2], dt), shell_gyro(g[0], g[1], g[2], dt);
+        if (have_a) shell_imu(a[0], a[1], a[2], dt);
+        if (have_a && gyro_on) shell_gyro(g[0], g[1], g[2], dt);
         bool gyro_want = !puglik_sense_save || shell_wants_gyro(); /* puglik: the gyroscope only for the remote */
-        if (imu && gyro_want != gyro_on) gyro_on = gyro_want, qmi_write(QMI_CTRL7, gyro_on ? 0x03 : 0x01);
+        if (imu && gyro_want != gyro_on && qmi_write(QMI_CTRL7, gyro_want ? 0x03 : 0x01) == ESP_OK) gyro_on = gyro_want;
         if (mic_db() > mic_peak) mic_peak = mic_db();
         shell_time(pet_clock(), tz_min);
         if (now - last_save > SAVE_EVERY_S * 1000000LL) last_save = now, pet_save();
@@ -498,15 +530,20 @@ static void sensors_task(void *arg)
         if (power && now - last_bat > 2000000) last_bat = now, pmu_battery();
         theme_keep();
         pip_info_t in;
-        pip_get_info(&in);
         static int64_t last_act; /* puglik: steps to Gadgetbridge every 10 minutes, as a Bangle.js does */
         static int last_steps = -1;
-        if (now - last_act > 600000000LL) {
+        bool send_steps = now - last_act > 600000000LL;
+        if (send_steps || now - last_log > 5000000) pip_get_info(&in);
+        if (send_steps) {
             last_act = now;
             if (last_steps >= 0 && in.steps >= last_steps) gb_steps(in.steps - last_steps);
             last_steps = in.steps;
         }
-        panel_want = pip_display_level();
+        int level = pip_display_level();
+        if (level != panel_want) {
+            panel_want = level;
+            xTaskNotify(panel_worker, PANEL_SETTINGS, eSetBits);
+        }
         bool quiet = (pip_eco_on() && !panel_want) || puglik_radio_off; /* saving energy: Bluetooth sleeps with the screen; puglik: or is off */
         ui_unlock();
         boot_prev = boot;
@@ -514,8 +551,11 @@ static void sensors_task(void *arg)
         static bool pm_set; /* puglik: the first pass always sets the locks (boot holds them flat out) */
         if (!pm_set || pm_reapply || lit_held != (panel_want > 0))
             pm_set = true, pm_reapply = false, lit_held = panel_want > 0, pm_lit(lit_held);
-        lit += panel_want > 0, ticks++;
-        if (now - last_batlog > 60000000) last_batlog = now, batlog_put(lit * 100 / ticks), lit = ticks = 0;
+        if (now - last_batlog >= 60000000) {
+            batlog_put((int)(100 * lit_us / (now - last_batlog)));
+            last_batlog = now;
+            lit_us = 0;
+        }
 
         if (now - last_log > 5000000) {
             last_log = now;
@@ -583,6 +623,9 @@ static void mic_task(void *arg)
     }
 }
 
+static SemaphoreHandle_t audio_request;
+static void wake_audio(void) { xSemaphoreGive(audio_request); }
+
 static void audio_task(void *arg)
 {
     esp_codec_dev_handle_t spk = bsp_audio_codec_speaker_init();
@@ -591,19 +634,27 @@ static void audio_task(void *arg)
         vTaskDelete(NULL);
     }
     esp_codec_dev_sample_info_t fs = {.sample_rate = AUDIO_RATE, .channel = 1, .bits_per_sample = 16};
-    esp_codec_dev_open(spk, &fs);
-    esp_codec_dev_set_out_vol(spk, 70);
-    xTaskCreate(mic_task, "mic", 3072, NULL, 4, NULL); /* after the speaker: it set up the I2S both share */
+    xTaskCreate(mic_task, "mic", 3072, NULL, 4, NULL);
     static int16_t buf[256];
-    bool open = true;
+    bool open = false;
     for (;;) {
         if (!voice_busy()) {
-            /* an open I2S keeps the chip awake: shut it while dark and silent (and the mic, sharing it, is shut) */
-            if (open && !panel_want && !mic_on()) esp_codec_dev_close(spk), open = false;
-            vTaskDelay(pdMS_TO_TICKS(20));
+            /* Keep the output warm across nearby chirps and let the last DMA block drain. */
+            if (xSemaphoreTake(audio_request, open ? pdMS_TO_TICKS(250) : portMAX_DELAY) != pdTRUE &&
+                (puglik_sense_save || (!panel_want && !mic_on()))) {
+                esp_codec_dev_close(spk);
+                open = false;
+            }
             continue;
         }
-        if (!open) open = true, esp_codec_dev_open(spk, &fs), esp_codec_dev_set_out_vol(spk, 70);
+        if (!open) {
+            open = esp_codec_dev_open(spk, &fs) == ESP_CODEC_DEV_OK;
+            if (!open) {
+                vTaskDelay(pdMS_TO_TICKS(250));
+                continue;
+            }
+            esp_codec_dev_set_out_vol(spk, 70);
+        }
         voice_render(buf, 256);
         esp_codec_dev_write(spk, buf, sizeof buf);
     }
@@ -624,9 +675,9 @@ static void audio_task(void *arg)
 static esp_lcd_panel_io_handle_t lcd_io;
 static esp_lcd_panel_handle_t lcd_panel;
 static esp_lcd_touch_handle_t lcd_touch;
-static SemaphoreHandle_t te_sem, chunk_free, ui_mutex, stream_req, flushed;
+static SemaphoreHandle_t te_sem, chunk_free, ui_mutex, flushed;
 static uint8_t *chunk_buf[2]; /* internal DMA buffers the rows go out through, allocated once */
-static lv_area_t box, dirty = {0, LCD_H, LCD_W - 1, -1}; /* the rows to send, the rows changed so far */
+static lv_area_t box, dirty = {LCD_W, LCD_H, -1, -1}; /* the rows to send, the rows changed so far */
 static const uint16_t *frame;
 static lv_display_t *disp_flushing;
 /* stream_rows_per_ms must stay well above the scan's ~28 rows/ms */
@@ -659,37 +710,51 @@ static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
     /* direct mode, drawn byte-swapped as the panel wants it: px is the whole frame. Collect the changed rows and,
        when the frame is complete, hand them to the panel task; LVGL may not draw into the frame again until they
        are out (flush_ready comes from there), but the face can render the next frame meanwhile. */
+    if (a->x1 < dirty.x1) dirty.x1 = a->x1;
+    if (a->x2 > dirty.x2) dirty.x2 = a->x2;
     if (a->y1 < dirty.y1) dirty.y1 = a->y1;
     if (a->y2 > dirty.y2) dirty.y2 = a->y2;
     if (!lv_display_flush_is_last(d)) { lv_display_flush_ready(d); return; }
     render_ms += ((esp_timer_get_time() - render_start) / 1000.0f - render_ms) * 0.1f;
-    box = (lv_area_t){0, dirty.y1 & ~1, LCD_W - 1, dirty.y2 | 1}; /* whole rows: contiguous in the frame */
+    box = (lv_area_t){dirty.x1 & ~1, dirty.y1 & ~1, dirty.x2 | 1, dirty.y2 | 1}; /* CO5300 windows use pixel pairs */
+    if (!puglik_panel_sleep) { box.x1 = 0; box.x2 = LCD_W - 1; }
+    if (box.x2 >= LCD_W) box.x2 = LCD_W - 1;
     if (box.y2 >= LCD_H) box.y2 = LCD_H - 1;
-    dirty = (lv_area_t){0, LCD_H, LCD_W - 1, -1};
+    dirty = (lv_area_t){LCD_W, LCD_H, -1, -1};
     frame = (const uint16_t *)px, disp_flushing = d;
     xSemaphoreTake(flushed, 0); /* a "done" left over from a flush nobody waited for */
-    xSemaphoreGive(stream_req);
+    xTaskNotify(panel_worker, PANEL_FRAME, eSetBits);
 }
 
 /* One address window for the rows, then the pixels in chunks: copied from the PSRAM frame into one internal
    buffer while the other goes out by DMA (RAMWR, then "memory write continue"). No allocation per frame: the SPI
    driver's own bounce buffers came from the little internal RAM left with BLE on and slowed the stream. */
-static void rows_out(int y1, int y2, const uint16_t *src)
+static void rows_out(lv_area_t r, const uint16_t *src)
 {
-    const int x1 = 6, x2 = LCD_W - 1 + 6; /* the panel's column offset, as the BSP sets it */
+    const int y1 = r.y1, y2 = r.y2, x1 = r.x1 + 6, x2 = r.x2 + 6; /* the panel's column offset, as the BSP sets it */
     uint8_t ca[4] = {x1 >> 8, x1 & 0xFF, x2 >> 8, x2 & 0xFF}, ra[4] = {y1 >> 8, y1 & 0xFF, y2 >> 8, y2 & 0xFF};
     esp_lcd_panel_io_tx_param(lcd_io, 0x02 << 24 | 0x2A << 8, ca, 4);
     esp_lcd_panel_io_tx_param(lcd_io, 0x02 << 24 | 0x2B << 8, ra, 4);
-    size_t total = (size_t)(y2 - y1 + 1) * LCD_W * 2, off = 0;
-    for (int n = 0; off < total; n ^= 1) {
-        size_t len = total - off < LCD_CHUNK ? total - off : LCD_CHUNK;
-        if (xSemaphoreTake(chunk_free, pdMS_TO_TICKS(100)) != pdTRUE) break; /* a lost frame beats a frozen screen */
-        memcpy(chunk_buf[n], (const uint8_t *)src + off, len);
-        esp_lcd_panel_io_tx_color(lcd_io, 0x32 << 24 | (off ? 0x3C : 0x2C) << 8, chunk_buf[n], len);
-        off += len;
+    const int width = x2 - x1 + 1;
+    const size_t row_bytes = width * sizeof(*src);
+    const int rows_per_chunk = LCD_CHUNK / row_bytes;
+    for (int y = y1, n = 0; y <= y2; n ^= 1) {
+        int rows = LV_MIN(rows_per_chunk, y2 - y + 1);
+        const uint16_t *first = src + y * LCD_W + r.x1;
+        if (xSemaphoreTake(chunk_free, pdMS_TO_TICKS(100)) != pdTRUE) break;
+        if (width == LCD_W) memcpy(chunk_buf[n], first, rows * row_bytes);
+        else for (int k = 0; k < rows; k++)
+            memcpy(chunk_buf[n] + k * row_bytes, first + k * LCD_W, row_bytes);
+        int cmd = y == y1 ? 0x2C : 0x3C;
+        if (esp_lcd_panel_io_tx_color(lcd_io, 0x32 << 24 | cmd << 8, chunk_buf[n], rows * row_bytes) != ESP_OK) {
+            xSemaphoreGive(chunk_free);
+            break;
+        }
+        y += rows;
     }
-    for (int k = 0; k < 2; k++) xSemaphoreTake(chunk_free, pdMS_TO_TICKS(100)); /* all out */
-    for (int k = 0; k < 2; k++) xSemaphoreGive(chunk_free);
+    /* IDF drains queued DMA before a parameter transaction. -1 with no payload
+       is a fence without a bus command; only the completion ISR returns slots. */
+    ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(lcd_io, -1, NULL, 0));
 }
 
 /* sends the changed rows: on the next blanking, in one go (one address window, the SPI driver streams the rest).
@@ -698,16 +763,16 @@ static void rows_out(int y1, int y2, const uint16_t *src)
 static void panel_task(void *arg)
 {
     for (;;) {
-        bool req = xSemaphoreTake(stream_req, pdMS_TO_TICKS(50)) == pdTRUE;
-        if (panel_want != panel_lit || bright_changed) { /* on or off: from here, so nothing else talks to the panel meanwhile */
-            bright_changed = false;
+        uint32_t events;
+        xTaskNotifyWait(0, UINT32_MAX, &events, portMAX_DELAY);
+        if (events & PANEL_SETTINGS) { /* on or off: from here, so nothing else talks to the panel meanwhile */
             int was = panel_lit;
             panel_lit = panel_want;
-            if (!panel_lit) {
+            if (!panel_lit && was) {
                 brightness(0), esp_lcd_panel_disp_on_off(lcd_panel, false);
                 /* puglik: and the controller to sleep (SLPIN): its booster and oscillator stop, the picture stays in GRAM */
                 if (puglik_panel_sleep) esp_lcd_panel_io_tx_param(lcd_io, 0x02 << 24 | 0x10 << 8, NULL, 0), panel_slept = true;
-            } else {
+            } else if (panel_lit) {
                 if (panel_slept) { /* SLPOUT, then the 120 ms the controller asks for before anything else */
                     esp_lcd_panel_io_tx_param(lcd_io, 0x02 << 24 | 0x11 << 8, NULL, 0);
                     vTaskDelay(pdMS_TO_TICKS(120));
@@ -718,20 +783,20 @@ static void panel_task(void *arg)
             }
             ESP_LOGI(TAG, "screen %s", !panel_lit ? "off" : panel_lit < 100 ? "dimmed" : "on");
         }
-        if (!req) continue;
+        if (!(events & PANEL_FRAME)) continue;
         int64_t t0 = esp_timer_get_time();
         xSemaphoreTake(te_sem, 0);                 /* an old pulse does not count */
         xSemaphoreTake(te_sem, pdMS_TO_TICKS(25)); /* go on regardless if TE ever stops */
         int64_t t1 = esp_timer_get_time();
         lv_area_t r = box;
         frames_sent++;
-        rows_out(r.y1, r.y2, frame + r.y1 * LCD_W);
+        rows_out(r, frame);
         int64_t t2 = esp_timer_get_time();
         lv_display_flush_ready(disp_flushing);
         xSemaphoreGive(flushed);
         te_wait_ms += ((t1 - t0) / 1000.0f - te_wait_ms) * 0.1f;
         if (t2 > t1) stream_rows_per_ms += ((r.y2 - r.y1 + 1) * 1000.0f / (t2 - t1) - stream_rows_per_ms) * 0.1f;
-        if (t2 > t1) stream_mb_s += ((float)LCD_W * (r.y2 - r.y1 + 1) * 2 / (t2 - t1) - stream_mb_s) * 0.1f;
+        if (t2 > t1) stream_mb_s += ((float)(r.x2 - r.x1 + 1) * (r.y2 - r.y1 + 1) * 2 / (t2 - t1) - stream_mb_s) * 0.1f;
     }
 }
 
@@ -813,7 +878,6 @@ static lv_display_t *display_start(void)
     chunk_free = xSemaphoreCreateCounting(2, 2);
     for (int k = 0; k < 2; k++) chunk_buf[k] = heap_caps_malloc(LCD_CHUNK, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     assert(chunk_buf[0] && chunk_buf[1]);
-    stream_req = xSemaphoreCreateBinary();
     flushed = xSemaphoreCreateBinary();
     ui_mutex = xSemaphoreCreateRecursiveMutex();
     gpio_config_t te = {.pin_bit_mask = 1ULL << LCD_TE_GPIO, .mode = GPIO_MODE_INPUT, .intr_type = GPIO_INTR_POSEDGE};
@@ -837,7 +901,7 @@ static lv_display_t *display_start(void)
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, touch_read);
-    xTaskCreatePinnedToCore(panel_task, "panel", 4096, NULL, 7, NULL, 0);
+    xTaskCreatePinnedToCore(panel_task, "panel", 4096, NULL, 7, &panel_worker, 0);
     return disp;
 }
 
@@ -930,15 +994,19 @@ void app_main(void)
     xTaskCreatePinnedToCore(face_master_task, "face bg", 6144, NULL, 4, &face_master, 0);
     face_start = face_start_bg;
     lv_display_t *disp = display_start();
-    brightness(bright);
     pm_keep_pins(); /* after the drivers set them up */
     i2c_scan(bsp_i2c_get_handle());
 
+    audio_request = xSemaphoreCreateBinary();
+    assert(audio_request);
+    voice_init(AUDIO_RATE);
+    voice_on_request(wake_audio);
     ui_lock();
     lv_rand_set_seed(esp_random());
     theme_load(); /* before the UI is built in it */
     privacy_load();
     settings_load();
+    xTaskNotify(panel_worker, PANEL_SETTINGS, eSetBits);
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_START, NULL);
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_READY, NULL);
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_RENDER_START, NULL);
@@ -953,7 +1021,6 @@ void app_main(void)
     ui_unlock();
     xTaskCreatePinnedToCore(lvgl_task, "lvgl", 8192, NULL, 6, NULL, 0); /* core 0; the face worker has core 1 */
 
-    voice_init(AUDIO_RATE);
     xTaskCreate(sensors_task, "sensors", 4096, NULL, 5, NULL);
     xTaskCreate(audio_task, "audio", 4096, NULL, 6, NULL);
     ble_start();

@@ -26,6 +26,7 @@ enum {
 };
 
 void voice_init(int sample_rate);
+void voice_on_request(void (*wake)(void)); /* register before starting the UI and audio tasks */
 void voice_say(int sound);       /* replaces whatever is playing */
 void voice_set_volume(float v);  /* 0 = mute .. 1 */
 float voice_volume(void);

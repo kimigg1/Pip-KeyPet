@@ -273,7 +273,7 @@ static void command(char *line)
     else if (!strcmp(c, "game") && n > 1 && a1 >= 0 && a1 <= 2) pip_game((int)a1);
     else if (!strcmp(c, "feat") && n > 2) pip_feature((int)a1, a2 != 0), settings_save();
     else if (!strcmp(c, "power") && n > 1) pip_power((int)a1), settings_save();      /* seconds to sleep, 0 never */
-    else if (!strcmp(c, "eco") && n > 1) pip_eco(a1 != 0), settings_save();              /* energy saving */
+    else if (!strcmp(c, "eco") && n > 1) puglik_set_eco(a1 != 0), settings_save();              /* energy saving */
     else if (!strcmp(c, "time") && n > 1) { /* puglik: time <unix utc> [zone minutes east]: the panel sets the clock */
         struct timeval tv = {.tv_sec = (time_t)strtoll(arg[1], NULL, 10)};
         if (tv.tv_sec > 1735689600) settimeofday(&tv, NULL); /* after 2025-01-01, as main.c counts real time */
@@ -320,15 +320,20 @@ static void debug_task(void *arg)
     int64_t next_status = 0, next_hist = 0;
     for (;;) {
         uint8_t buf[64];
-        int r = usb_serial_jtag_read_bytes(buf, sizeof buf, pdMS_TO_TICKS(50));
+        bool usb = usb_serial_jtag_is_connected();
+        int r = usb ? usb_serial_jtag_read_bytes(buf, sizeof buf, pdMS_TO_TICKS(50)) : 0;
         for (int i = 0; i < r; i++) {
             if (buf[i] == '\n') line[len] = 0, command(line), len = 0;
             else if (len < (int)sizeof line - 1) line[len++] = (char)buf[i];
         }
         char bl[160];
-        while (xQueueReceive(ble_lines, bl, 0)) command(bl);
+        /* On battery, a Bluetooth command wakes us immediately. The timeout
+           keeps history, demos and newly connected USB hosts responsive. */
+        if (xQueueReceive(ble_lines, bl, usb ? 0 : pdMS_TO_TICKS(puglik_sense_save ? 250 : 50))) {
+            do { command(bl); } while (xQueueReceive(ble_lines, bl, 0));
+        }
         int64_t now = esp_timer_get_time();
-        if (now >= next_status) next_status = now + 1000000, status();
+        if (now >= next_status && (!puglik_sense_save || usb || ble_debug_on())) next_status = now + 1000000, status();
         if (now >= next_hist && time(NULL) > 1735689600) { next_hist = now + 60000000; ui_lock(), hist_add(), ui_unlock(); }
         if (demo_s && now >= demo_next) { /* the show: one mood after another */
             demo_next = now + (int64_t)demo_s * 1000000;
