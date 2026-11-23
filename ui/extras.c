@@ -17,9 +17,9 @@
 static struct {
     bool finding;
     int ringing;      /* seconds the alarm still rings */
-    int last_minute;  /* the minute last checked for alarms, -1 none */
+    int64_t last_minute;  /* the minute last checked for alarms, -1 none */
     int weather_seen; /* the weather report last reacted to (its time) */
-    int fired;        /* minute of the day an alarm last rang, so it rings once */
+    int64_t fired;    /* absolute local minute of the last ring */
 } x = {.last_minute = -1, .fired = -1};
 
 static void on_find(bool on)
@@ -52,6 +52,9 @@ static void ring_now(void)
 static void check_alarms(void)
 {
     time_t t = (time_t)shell_local_time();
+    int64_t minute_id = (int64_t)t / 60;
+    if (minute_id == x.last_minute) return;
+    x.last_minute = minute_id;
     struct tm tm;
 #ifdef _WIN32
     tm = *gmtime(&t);
@@ -59,15 +62,16 @@ static void check_alarms(void)
     gmtime_r(&t, &tm);
 #endif
     int minute = tm.tm_hour * 60 + tm.tm_min;
-    if (minute == x.last_minute) return;
-    x.last_minute = minute;
     const gb_alarm_t *a;
     int n = gb_alarms(&a);
     int day = tm.tm_wday == 0 ? 64 : 1 << (tm.tm_wday - 1); /* Gadgetbridge: Monday 1 .. Sunday 64 */
     for (int i = 0; i < n; i++)
-        if (a[i].on && a[i].h * 60 + a[i].m == minute && (!a[i].rep || (a[i].rep & day)) && x.fired != minute) {
-            x.fired = minute;
-            ring_now();
+        if (a[i].on && a[i].h * 60 + a[i].m == minute && (!a[i].rep || (a[i].rep & day))) {
+            gb_alarm_fired(i);
+            if (x.fired != minute_id) {
+                x.fired = minute_id;
+                ring_now();
+            }
         }
 }
 
@@ -88,9 +92,12 @@ static void tick(lv_timer_t *t)
     }
 }
 
+static void alarms_changed(void) { x.last_minute = -1; }
+
 void extras_init(void)
 {
     gb_on_find = on_find;
+    gb_on_alarms = alarms_changed;
     gb_on_weather = on_weather;
     lv_timer_create(tick, 1000, NULL);
 }
@@ -118,7 +125,11 @@ bool extras_next_alarm(int *h, int *m)
     int n = gb_alarms(&a);
     for (int i = 0; i < n; i++) {
         if (!a[i].on) continue;
-        int at = a[i].h * 60 + a[i].m, d = (at - now + 1440) % 1440; /* minutes until it, within a day */
+        int at = a[i].h * 60 + a[i].m;
+        int offset = at < now || (at == now && x.fired == (int64_t)t / 60);
+        while (a[i].rep && offset <= 7 && !(a[i].rep & (1 << ((tm.tm_wday + 6 + offset) % 7)))) offset++;
+        if (offset > 7) continue;
+        int d = at - now + 1440 * offset;
         if (best < 0 || d < best_d) best = at, best_d = d;
     }
     if (best < 0) return false;

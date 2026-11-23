@@ -34,6 +34,7 @@ const gb_weather_t *gb_weather(void);
 
 typedef struct { uint8_t h, m, rep; bool on; } gb_alarm_t; /* rep: weekday bits, Monday = 1 .. Sunday = 64; 0 once */
 #define GB_ALARMS 8
+void gb_alarm_fired(int index); /* consume a one-shot until the next phone sync */
 int gb_alarms(const gb_alarm_t **out);
 
 bool gb_finding(void);       /* the phone is looking for Pip ("find my device") */

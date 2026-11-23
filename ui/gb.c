@@ -57,6 +57,7 @@ void gb_link(bool up)
     g.up = up, g.len = 0, g.overflow = false;
     phone_link(up ? PHONE_ON : PHONE_OFF, 0);
     if (!up) {
+        gb_found();
         if (g.call_uid) phone_call(0, NULL, NULL), g.call_uid = 0;
         phone_track(NULL, NULL, 0, 0, false);
         return;
@@ -236,6 +237,11 @@ int gb_alarms(const gb_alarm_t **out)
 {
     *out = g.alarms;
     return g.nalarms;
+}
+
+void gb_alarm_fired(int i)
+{
+    if (i >= 0 && i < g.nalarms && !g.alarms[i].rep) g.alarms[i].on = false;
 }
 
 bool gb_finding(void) { return g.finding; }
