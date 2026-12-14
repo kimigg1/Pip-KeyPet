@@ -319,14 +319,27 @@ static void debug_task(void *arg)
     static char line[200];
     int len = 0;
     int64_t next_status = 0, next_hist = 0;
+    /* Bridge traffic may outlive a short interruption of host SOF packets.
+       Keep the controller available only during an active USB session. */
+    esp_pm_lock_handle_t link = NULL;
+    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "gemini", &link);
+    int64_t link_until = 0;
     for (;;) {
         uint8_t buf[64];
-        bool usb = usb_serial_jtag_is_connected();
+        if (link_until && esp_timer_get_time() >= link_until) {
+            esp_pm_lock_release(link);
+            link_until = 0;
+        }
+        bool usb = link_until || usb_serial_jtag_is_connected();
         int r = usb ? usb_serial_jtag_read_bytes(buf, sizeof buf, pdMS_TO_TICKS(50)) : 0;
         for (int i = 0; i < r; i++) {
             if (buf[i] == '\n') {
                 line[len] = 0;
                 if (!strncmp(line,"gc ",3)) {
+                    if (link) {
+                        if (!link_until) esp_pm_lock_acquire(link);
+                        link_until = esp_timer_get_time()+5000000;
+                    }
                     static char packet[976];
                     ui_lock();
                     chat_usb(line+3,packet,sizeof packet);

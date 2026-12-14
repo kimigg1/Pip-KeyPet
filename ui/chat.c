@@ -114,7 +114,14 @@ void chat_usb(const char *s, char *out, size_t cap)
     if (sscanf(s, "%c %u %u %n", &op, &id, &at, &skip) != 3 || !skip) return;
     heartbeat = lv_tick_get();
     paired = true;
-    if (!c || !c->kind) return;
+    if (op == 'H') {
+        snprintf(out,cap,"@H %u %d %d\n",id,c && c->screen != NULL,c && c->keys);
+        return;
+    }
+    if (!c || !c->kind) {
+        if (op == 'P') snprintf(out,cap,"@G idle\n");
+        return;
+    }
     if (op == 'P') {
         if (id != seq || at >= (unsigned)c->length) at = 0;
         const uint8_t *data = c->kind == 'V' ? (const uint8_t *)c->audio :
@@ -175,7 +182,7 @@ static void action(lv_event_t *e)
     if (key >= PICK) { append(c->words[key-PICK],true); return; }
     c->words[0][0] = 0;
     switch (key) {
-    case RESET: c->history[0]=c->text[0]=0; c->fresh=true; c->scroll=0; break;
+    case RESET: c->keys=true; c->history[0]=c->text[0]=0; c->fresh=true; c->scroll=0; break;
     case EDIT: c->keys=true; break;
     case READY: c->keys=false; break;
     case LANG: c->layout = c->layout == 0 ? 1 : 0; break;
@@ -271,11 +278,11 @@ static void draw(void)
     c->online=online();
     const char *status=c->note[0] ? c->note : c->online ? "" : "Нет связи с ПК";
     if (c->keys) {
-        button("Назад",169,13,128,READY,false);
+        button(*c->history ? "Диалог" : "Назад",165,14,136,*c->history ? READY : BACK,false);
         const char *tail=c->text;
         while (strlen(tail)>27) { tail++; while ((*tail & 0xc0)==0x80) tail++; }
-        label(s,*tail ? tail : "Введи вопрос",70,63,326,*tail ? WHITE : DIM);
-        if (c->words[0][0]) {
+        label(s,*tail ? tail : "Спроси Gemini",70,63,326,*tail ? WHITE : DIM);
+        if (c->words[0][0] && !chat_recording()) {
             for(int i=0;i<3;i++) if (c->words[i][0])
                 button(c->words[i],53+i*121,103,116,PICK+i,i==0);
         }
@@ -305,7 +312,9 @@ static void draw(void)
         button(c->layout==2?"АБВ":"123",128,327,70,NUM,false);
         button("Пробел",203,327,113,SPACE,false);
         button("<",321,327,85,DEL,false);
-        button("Отправить",143,380,180,SEND,true);
+        lv_obj_t *mic=button("Голос",102,378,105,0,false);
+        lv_obj_add_event_cb(mic,voice,LV_EVENT_ALL,NULL);
+        button("Отправить",213,378,151,SEND,true);
     } else {
         lv_obj_t *t=label(s,"Gemini",112,19,242,WHITE);
         lv_obj_set_style_text_font(t,TITLE,0);
@@ -362,6 +371,7 @@ static void tick(lv_timer_t *timer)
         c->kind=0;
         note("Таймаут. Проверь ПК");
     }
+    if (!c->online && online() && !strcmp(c->note,"Запусти чат на ПК")) c->note[0]=0;
     if (c->dirty || (!c->kind && c->online!=online())) draw();
 }
 
@@ -373,6 +383,9 @@ void chat_open(lv_obj_t *scr)
     if (!c) return;
     if (c->kind && lv_tick_elaps(c->sent)>240000) { cancel_recording(); c->kind=0; note("Проверь чат на ПК"); }
     c->screen=scr;
+    c->keys = !*c->history || *c->text;
+    c->confirm = false;
+    if (!c->kind) c->note[0]=0;
     lv_obj_set_style_bg_color(scr,lv_color_black(),0);
     c->timer=lv_timer_create(tick,80,NULL);
     draw();
@@ -388,7 +401,7 @@ void chat_close(void)
 }
 bool chat_button(int id)
 {
-    if (c && c->keys) { c->keys=false; c->dirty=true; }
+    if (c && c->keys && *c->history) { c->keys=false; c->dirty=true; }
     else if (c && id==PIP_BTN_PWR) { c->keys=true; c->dirty=true; }
     else shell_home();
     return true;

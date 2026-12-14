@@ -14,7 +14,9 @@ class Link:
             return
         _, op, sid, off, *tail = buf.split()
         pos = int(off)
-        if op == b"P":
+        if op == b"H":
+            self.line = b"@H "+sid+b" 1 1\n"
+        elif op == b"P":
             packet = self.data[pos:pos+459].hex()
             self.line = f"@G 9 V {len(self.data)} {pos} 0 {packet}\n".encode()
         elif op == b"D":
@@ -30,6 +32,15 @@ class Link:
 
 
 class CompanionTests(unittest.TestCase):
+    def test_link(self):
+        self.assertEqual(pc.handshake(Link(b"")), [b"1",b"1"])
+        with patch.object(pc, "exchange", return_value=b"@H 0 1 1"):
+            with self.assertRaises(TimeoutError):
+                pc.handshake(Link(b""))
+        with patch.object(pc, "exchange", return_value=b""):
+            with self.assertRaises(TimeoutError):
+                pc.receive(Link(b""))
+
     def test_packets(self):
         for size in (1,459,460,320000):
             payload = bytes(i%256 for i in range(size))

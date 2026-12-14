@@ -734,10 +734,12 @@ void shell_button(int id)
 
 static void from_pip(int dir)
 {
-    if (dir < 0 && shell_open("chat")) return;
-    show_menu(sh.style == MENU_HONEYCOMB ? LV_SCREEN_LOAD_ANIM_FADE_IN
-              : dir < 0                  ? LV_SCREEN_LOAD_ANIM_MOVE_LEFT
-                                         : LV_SCREEN_LOAD_ANIM_MOVE_RIGHT);
+    if (dir < 0) {
+        /* Do not select, move or restyle the app launcher on the direct path. */
+        for (int i=0; i<app_count; i++)
+            if (!strcmp(apps[i].id,"chat")) { open_app(i); return; }
+    }
+    show_menu(sh.style == MENU_HONEYCOMB ? LV_SCREEN_LOAD_ANIM_FADE_IN : LV_SCREEN_LOAD_ANIM_MOVE_RIGHT);
 }
 
 void shell_time(int64_t unix_s, int tz_min)

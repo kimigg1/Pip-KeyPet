@@ -123,6 +123,9 @@ def receive(port):
     """Read one request by offset. A gap or a corrupt packet restarts the read."""
     block = exchange(port, b"P 0 0", b"@G ", .38)
     if not block:
+        raise TimeoutError("USB poll")
+    if block == b"@G idle":
+        time.sleep(.26)
         return None
     data = bytearray()
     while block:
@@ -165,6 +168,25 @@ def send(port, sid, msg, error=False):
     return bool(exchange(port,cmd,b"@A "))
 
 
+def handshake(port):
+    # A cached status line or an open COM handle proves nothing about writes.
+    token = str(secrets.randbelow(999999)+1).encode()
+    answer = exchange(port, b"H "+token+b" 0", b"@H ", .85)
+    if not answer.startswith(b"@H "+token+b" "):
+        raise TimeoutError("USB handshake")
+    return answer.split()[2:]
+
+
+def ask_connected(port, text, url):
+    # Keep USB alive while Gemini is generating. Only this thread touches serial.
+    from concurrent.futures import ThreadPoolExecutor, wait
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(ask, text, url)
+        while not wait([future], timeout=1.2).done:
+            handshake(port)
+        return future.result()
+
+
 def connect():
     import serial, serial.tools.list_ports
     serial_id = os.environ.get("PUGLIK_SERIAL")
@@ -174,14 +196,17 @@ def connect():
         return
     port = serial.Serial(None,115200,timeout=.12,write_timeout=1)
     port.port=devices[0].device
-    port.dtr=port.rts=False
+    port.rts=False
+    port.dtr=True
     with port:
         # A Puglik status must arrive before even the first poll is sent.
         end=time.monotonic()+6
         while time.monotonic()<end:
             if port.readline().startswith(b'@S {"m":'):
+                handshake(port)
                 serve(port)
                 return
+        raise TimeoutError("No Puglik status")
 
 
 def serve(port):
@@ -190,8 +215,21 @@ def serve(port):
     port.write(f"time {int(now)} {int(datetime.datetime.now().astimezone().utcoffset().total_seconds()//60)}\n".encode())
     last=None
     print("USB connected",flush=True)
+    misses=0
+    check=time.monotonic()+15
     while True:
-        job=receive(port)
+        try:
+            if time.monotonic()>=check:
+                view=handshake(port)
+                print("USB OK",*map(int,view),flush=True)
+                check=time.monotonic()+60
+            job=receive(port)
+            misses=0
+        except TimeoutError:
+            misses+=1
+            if misses>=3:
+                raise
+            continue
         if not job:
             continue
         sid,kind,fresh,data=job
@@ -202,7 +240,7 @@ def serve(port):
                     text=data.decode("utf8").strip()
                     if not text or len(data)>511:
                         raise ValueError()
-                    message,url=ask(text, BASE if fresh else url)
+                    message,url=ask_connected(port, text, BASE if fresh else url)
                 elif kind==b"V":
                     message=speech(data)
                 elif kind in (b"R",b"L"):
@@ -226,5 +264,5 @@ if __name__=="__main__" and "--test" not in sys.argv:
         try:
             connect()
         except (serial.SerialException, OSError) as exc:
-            print(type(exc).__name__,flush=True)
+            print(type(exc).__name__,str(exc)[:65],flush=True)
         time.sleep(3)

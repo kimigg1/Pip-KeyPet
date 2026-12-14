@@ -249,7 +249,7 @@ _, st = run(left, 1.2)
 ok &= check("slide left opens Gemini", st["screen"] == "chat", st)
 _, st = run(left + " 1.3:B", 1.8)
 ok &= check("Gemini back to face", st["screen"] == "pip", st)
-chat = "0.2:ochat 0.3:~P_0_0 0.7:d145,350 0.8:u"
+chat = left + " 0.9:~P_0_0"
 tap = chat + " 1.1:d233,235 1.2:u"
 _, st = run(tap, 1.6)
 ok &= check("Cyrillic tap -> two bytes", st["draft"]=="2", st)
@@ -260,7 +260,7 @@ _, st = run(submit + " 2:~E_1_0",2.4)
 ok &= check("draft survives connection error",st["draft"]=="2" and st["pending"]=="0",st)
 _, st = run(chat + " 1.1:d200,235 1.2:m236,235 1.3:m215,292 1.4:u 1.6:~D_1_0_616263 1.7:~F_1_3 2:d110,122 2.1:u",2.4)
 ok &= check("glide, then choose a suggested word",st["draft"]=="3",st)
-_, st = run("0.1:V55 0.2:ochat 0.4:~P_0_0 0.7:d310,350 1.7:u 2:~D_1_0_6869 2.1:~F_1_2",2.6)
+_, st = run("0.1:V55 0.2:ochat 0.4:~P_0_0 0.7:d157,395 1.7:u 2:~D_1_0_6869 2.1:~F_1_2",2.6)
 ok &= check("voice is a draft, not an automatic submission",st["draft"]=="2" and st["pending"]=="0",st)
 flick0 = "0.5:d106,240 0.6:m166,240 0.7:m266,240 0.75:u"
 flick = "0.01:H0 " + flick0  # Тишина (hidden in the Style app) keeps the honeycomb tests
