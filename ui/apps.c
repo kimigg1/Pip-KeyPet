@@ -2292,6 +2292,7 @@ static void dc_open(lv_obj_t *scr)
 
 /* ================= the list: the first one sits in the middle of the honeycomb ================= */
 
+#include "chat.h"
 const app_t apps[] = {
     {.id = "clock", .name = "Часы", .icon = ICON_CLOCK, .color = 0x0091FF, .open = clock_open, .close = clock_close},
     {.id = "care", .name = "Пип", .icon = ICON_PIP, .color = 0x00DAC3, .open = care_open, .close = care_close},
@@ -2319,6 +2320,8 @@ const app_t apps[] = {
     {.id = "remote", .name = "Пульт", .icon = ICON_REMOTE, .color = 0x5E5CE6, .open = phone_remote_open, .close = phone_remote_close,
      .button = phone_remote_button,
      .button_up = phone_remote_button_up, .imu = phone_remote_imu, .gyro = phone_remote_gyro, .awake = true},
+    {.id = "chat", .name = "Gemini", .icon = ICON_PIP, .color = 0x94BAFF, .open = chat_open,
+     .close = chat_close, .button = chat_button, .vertical = true},
     /* the games, listed by "games" and not in the menu */
     {.id = "ball", .name = "Шарик", .icon = ICON_GAME, .color = 0xDB34F2, .open = game_open, .close = game_close, .imu = game_imu,
      .button = game_button, .group = "games"},

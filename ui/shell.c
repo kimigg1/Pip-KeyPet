@@ -1,5 +1,6 @@
 #include "extras.h"
 #include "shell.h"
+#include "chat.h"
 #include "doodle.h"
 #include "phone.h"
 #include "pip.h"
@@ -733,6 +734,7 @@ void shell_button(int id)
 
 static void from_pip(int dir)
 {
+    if (dir < 0 && shell_open("chat")) return;
     show_menu(sh.style == MENU_HONEYCOMB ? LV_SCREEN_LOAD_ANIM_FADE_IN
               : dir < 0                  ? LV_SCREEN_LOAD_ANIM_MOVE_LEFT
                                          : LV_SCREEN_LOAD_ANIM_MOVE_RIGHT);
@@ -760,7 +762,7 @@ void shell_gyro(float gx, float gy, float gz, float dt)
 void shell_imu(float ax, float ay, float az, float dt)
 {
     bool awake = sh.open >= 0 && apps[sh.open].awake;
-    pip_hold_awake(awake || sh.updating);
+    pip_hold_awake(awake || sh.updating || chat_pending());
     if (!pip_display_on() && lv_screen_active() != sh.pip_scr && !awake && !phone_where()) shell_home(); /* asleep: back to his face */
     pip_shake_ok(sh.open < 0 || !apps[sh.open].imu); /* shaking a die is not shaking him */
     pip_imu(ax, ay, az, dt);

@@ -10,6 +10,7 @@
                 pool <great> <good> <meh> | set <knob> <v> | feat <f> <0|1> | eco <0|1> | bat [clear] | demo <s> [i ...] | hist | names | tune
                 open <app> | home | btn <0|1> | meet | feed | play | sleep | wake | rare [mood] | game <0 won|1 lost|2 record> */
 #include "board.h"
+#include "chat.h"
 #include "esp_pm.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_app_desc.h"
@@ -323,7 +324,17 @@ static void debug_task(void *arg)
         bool usb = usb_serial_jtag_is_connected();
         int r = usb ? usb_serial_jtag_read_bytes(buf, sizeof buf, pdMS_TO_TICKS(50)) : 0;
         for (int i = 0; i < r; i++) {
-            if (buf[i] == '\n') line[len] = 0, command(line), len = 0;
+            if (buf[i] == '\n') {
+                line[len] = 0;
+                if (!strncmp(line,"gc ",3)) {
+                    static char packet[976];
+                    ui_lock();
+                    chat_usb(line+3,packet,sizeof packet);
+                    ui_unlock();
+                    if (*packet) usb_serial_jtag_write_bytes(packet,strlen(packet),pdMS_TO_TICKS(80));
+                } else command(line);
+                len = 0;
+            }
             else if (len < (int)sizeof line - 1) line[len++] = (char)buf[i];
         }
         char bl[160];

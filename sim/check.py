@@ -244,7 +244,25 @@ for name, axis in (("yes", 1), ("no", 0)):
     ok &= check(f"{name}: the eyes swing {'up and down' if axis else 'side to side'}", swing[axis] > 12 and swing[axis] > 2 * swing[1 - axis], swing)
 
 # apps: navigation with a finger and the side buttons
-flick0 = "0.5:d360,240 0.6:m300,240 0.7:m200,240 0.75:u"
+left = "0.5:d360,240 0.6:m300,240 0.7:m200,240 0.75:u"
+_, st = run(left, 1.2)
+ok &= check("slide left opens Gemini", st["screen"] == "chat", st)
+_, st = run(left + " 1.3:B", 1.8)
+ok &= check("Gemini back to face", st["screen"] == "pip", st)
+chat = "0.2:ochat 0.3:~P_0_0 0.7:d145,350 0.8:u"
+tap = chat + " 1.1:d233,235 1.2:u"
+_, st = run(tap, 1.6)
+ok &= check("Cyrillic tap -> two bytes", st["draft"]=="2", st)
+submit = tap + " 1.55:d233,405 1.65:u"
+_, st = run(submit + " 2:~D_1_0_4869 2.1:~F_1_2", 2.5)
+ok &= check("Gemini delivers, clears draft", st["draft"]=="0" and st["pending"]=="0",st)
+_, st = run(submit + " 2:~E_1_0",2.4)
+ok &= check("draft survives connection error",st["draft"]=="2" and st["pending"]=="0",st)
+_, st = run(chat + " 1.1:d200,235 1.2:m236,235 1.3:m215,292 1.4:u 1.6:~D_1_0_616263 1.7:~F_1_3 2:d110,122 2.1:u",2.4)
+ok &= check("glide, then choose a suggested word",st["draft"]=="3",st)
+_, st = run("0.1:V55 0.2:ochat 0.4:~P_0_0 0.7:d310,350 1.7:u 2:~D_1_0_6869 2.1:~F_1_2",2.6)
+ok &= check("voice is a draft, not an automatic submission",st["draft"]=="2" and st["pending"]=="0",st)
+flick0 = "0.5:d106,240 0.6:m166,240 0.7:m266,240 0.75:u"
 flick = "0.01:H0 " + flick0  # Тишина (hidden in the Style app) keeps the honeycomb tests
 _, st = run(flick, 1.2)
 ok &= check("quick flick on Pip -> menu (not petting)", st["screen"] == "menu" and st["reaction"] != "pet", st)
@@ -290,7 +308,7 @@ _, st = run("0.1:H1 " + flick0 + " 1.2:d233,300 1.25:m233,260 1.3:m233,244 1.6:u
 ok &= check("list menu: drag up a row, hold, let go, tap the middle -> care", st["screen"] == "care", st)
 _, st = run("0.1:H3 0.2:P 0.5:d233,330 0.53:m233,280 0.56:m233,230 0.59:m233,180 0.6:u 2.2:P", 2.6)
 ok &= check("list menu: a flick coasts several rows and lands on one", st["screen"] not in ("menu", "clock", "care", "qr"), st)
-app_ids = ["bt", "findphone", "pomodoro", "clock", "care", "qr", "noise", "badge", "games", "xo", "eight", "coin", "dice", "maze", "timer", "stopwatch", "torch", "ball", "style", "notify", "music", "camera", "remote"]
+app_ids = ["chat", "bt", "findphone", "pomodoro", "clock", "care", "qr", "noise", "badge", "games", "xo", "eight", "coin", "dice", "maze", "timer", "stopwatch", "torch", "ball", "style", "notify", "music", "camera", "remote"]
 # the maze: the physics on its own (perfect mazes, a steered ball gets out, nothing shakes it through a wall), then the app
 r = subprocess.run([os.path.join(os.path.dirname(sim), "maze_test")], capture_output=True, text=True)
 ok &= check("maze: perfect mazes, a steered ball gets out, never through a wall (maze_test)", r.returncode == 0, r.stderr.strip())

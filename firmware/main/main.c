@@ -20,6 +20,7 @@
 #include <string.h>
 #include <time.h>
 #include "board.h"
+#include "chat.h"
 #include "pet.h"
 #include "face.h"
 #include "pip.h"
@@ -548,7 +549,7 @@ static void sensors_task(void *arg)
         }
         int level = pip_display_level();
         const char *screen = shell_where();
-        bool listen = !strcmp(screen, "noise") || (pip_mic_wanted() && (!puglik_sense_save || !strcmp(screen, "pip")));
+        bool listen = chat_recording() || !strcmp(screen, "noise") || (pip_mic_wanted() && (!puglik_sense_save || !strcmp(screen, "pip")));
         if (puglik_sense_save && !level) listen = false;
         if (listen != mic_wanted) {
             mic_wanted = listen;
@@ -668,7 +669,13 @@ static void mic_task(void *arg)
             if (!open) xSemaphoreTake(mic_change, pdMS_TO_TICKS(1000));
             continue;
         }
-        if (esp_codec_dev_read(mic, buf, sizeof buf) == ESP_CODEC_DEV_OK) mic_feed(buf, AUDIO_RATE / 50, AUDIO_RATE);
+        if (esp_codec_dev_read(mic, buf, sizeof buf) == ESP_CODEC_DEV_OK) {
+            if (chat_recording()) {
+                ui_lock();
+                chat_audio(buf, AUDIO_RATE / 50);
+                ui_unlock();
+            } else mic_feed(buf, AUDIO_RATE / 50, AUDIO_RATE);
+        }
         else vTaskDelay(pdMS_TO_TICKS(20));
     }
 }

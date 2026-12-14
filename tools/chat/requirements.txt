@@ -1,0 +1,5 @@
+pyserial==3.5
+sherpa-onnx==2.0.4
+numpy==2.5.5
+wordfreq==3.1.1
+requests>=2.32,<3

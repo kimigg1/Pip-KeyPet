@@ -28,6 +28,7 @@
                                 5 music, 6 weather, 7 alarm, 8 find my device, 9 time
    .png saves the last frame. Prints pip's status at the end. --wav out.wav also records Pip's voice (16 kHz mono). */
 #include "fakephone.h"
+#include "chat.h"
 #include "mic.h"
 #include "lvgl.h"
 #include "pet.h"
@@ -69,6 +70,7 @@ static void fake_mic(float dt)
         if (blowing) x += rumble * 2.5f;
         buf[i] = (int16_t)fmaxf(-32768, fminf(32767, x));
     }
+    chat_audio(buf,n);
     mic_feed(buf, n, 16000);
 }
 static double clock_jump; /* s */
@@ -103,7 +105,13 @@ static void to_rgb(void)
 static void run_event(const char *ev)
 {
     int x, y;
-    if (ev[0] == 'k') pip_key(ev[1]);
+    if (ev[0] == '~') { /* USB protocol, with underscores instead of spaces */
+        char msg[196], out[976];
+        snprintf(msg,sizeof msg,"%s",ev+1);
+        for (char *p=msg; *p; p++) if (*p=='_') *p=' ';
+        chat_usb(msg,out,sizeof out);
+    }
+    else if (ev[0] == 'k') pip_key(ev[1]);
     else if (ev[0] == 'u') ptr.down = false;
     else if (ev[0] == 'S') shaking = !shaking;
     else if (ev[0] == 'V') room_db = (float)atof(ev + 1);
@@ -253,9 +261,9 @@ int main(int argc, char **argv)
     int base = pet_mood_why(pip_pet(), 0, &why);
     unsigned drawn, skipped;
     pip_frames(&drawn, &skipped);
-    printf("status: mood=%s reaction=%s steps=%d face_down=%d asleep=%d auto=%d screen=%s theme=%d phone=%s shots=%d base=%s why=%d.%d display=%d level=%d eco=%d mic=%d drawn=%u skipped=%u left=%d annoy=%.3f love=%.3f %s %s\n",
+    printf("status: mood=%s reaction=%s steps=%d face_down=%d asleep=%d auto=%d screen=%s theme=%d phone=%s shots=%d base=%s why=%d.%d display=%d level=%d eco=%d mic=%d drawn=%u skipped=%u left=%d draft=%d pending=%d annoy=%.3f love=%.3f %s %s\n",
            in.mood, in.reaction, in.steps, in.face_down, in.asleep, in.auto_mood, shell_where(), theme_index(),
            *fake_phone_last() ? fake_phone_last() : "-", fake_phone_shots(), pip_mood_name(base), why.kind, why.which, pip_display_on(), pip_display_level(), pip_eco_on(), pip_mic_wanted(),
-           drawn, skipped, shell_battery_minutes(), ((pet_t *)pip_pet())->annoy, in.love, fake_host_report(), fake_gb_report());
+           drawn, skipped, shell_battery_minutes(), (int)strlen(chat_draft()), chat_pending(), ((pet_t *)pip_pet())->annoy, in.love, fake_host_report(), fake_gb_report());
     return pclose(ff) ? 1 : 0;
 }
