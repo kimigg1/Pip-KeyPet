@@ -62,11 +62,16 @@ static void ui(void (*fn)(void *), void *arg) /* run UI code under the LVGL lock
     ui_unlock();
 }
 
+static void ui_host_off(void *a) { (void)a; phone_host(HOST_OFF, 0); }
 static void ui_link_off(void *a) { (void)a; phone_link(PHONE_OFF, 0); }
 static void ui_link_pair(void *a) { phone_link(PHONE_PAIRING, *(uint32_t *)a); }
 
 /* ---------- Gadgetbridge: the Nordic UART ---------- */
 static ble_uuid128_t NUS, NUS_RX, NUS_TX;
+static uint16_t dbg_conn = BLE_HS_CONN_HANDLE_NONE, pending = BLE_HS_CONN_HANDLE_NONE;
+static uint16_t pending2 = BLE_HS_CONN_HANDLE_NONE; /* came while the phone was here: the debug page or a computer */
+static int64_t since[8]; /* when each connection came (handles are small numbers), for the Bluetooth page */
+static struct ble_npl_callout claim;
 static uint16_t nus_tx, gb_conn = BLE_HS_CONN_HANDLE_NONE;
 
 static void gb_send_line(const char *s) /* to the phone, in notifications as big as the link allows */
@@ -178,9 +183,18 @@ static void step(void)
 
 static void gb_take(uint16_t conn) /* it wrote to the UART: Gadgetbridge, the phone */
 {
+    /* A first UART write can beat the four-second identity timeout. */
+    if (conn == pending) {
+        ble_npl_callout_stop(&claim);
+        pending = BLE_HS_CONN_HANDLE_NONE;
+    }
+    if (conn == pending2) pending2 = BLE_HS_CONN_HANDLE_NONE;
     gb_conn = conn;
     ble_npl_callout_stop(&nus_wait);
-    if (conn == host_conn) host_conn = BLE_HS_CONN_HANDLE_NONE; /* taken for a computer a moment ago: it is the phone */
+    if (conn == host_conn) {
+        host_conn = BLE_HS_CONN_HANDLE_NONE;
+        ui(ui_host_off, NULL);
+    }
     if (!b.connected || b.conn != conn) b = (typeof(b)){.own_addr = b.own_addr, .conn = conn, .connected = true, .ready = true};
     ESP_LOGI(TAG, "Gadgetbridge connected");
     static const gb_host_t host = {gb_send_line, gb_set_time, gb_tz};
@@ -293,7 +307,6 @@ static const struct ble_gatt_svc_def services[] = {
 
 /* ---------- the computer: the remote's pages, pointer and scroll, the music app's media keys ---------- */
 static void ui_host_on(void *a) { (void)a; phone_host(HOST_ON, 0); }
-static void ui_host_off(void *a) { (void)a; phone_host(HOST_OFF, 0); }
 static void ui_host_pair(void *a) { phone_host(HOST_PAIRING, *(uint32_t *)a); }
 
 
@@ -437,12 +450,6 @@ static void host_cmd(int what, int dx, int dy) /* from the UI: the remote and th
 /* ---------- the debug link: tools/pipdebug.html in Chrome (Web Bluetooth), next to the iPhone ----------
    A second connection. Who is who: one that writes to the debug service within 4 s of connecting is the debug
    page; otherwise it is the phone (or the phone is already here, so it is the page). */
-static uint16_t dbg_conn = BLE_HS_CONN_HANDLE_NONE, pending = BLE_HS_CONN_HANDLE_NONE;
-static uint16_t pending2 = BLE_HS_CONN_HANDLE_NONE; /* came while the phone was here: the debug page or a computer */
-static int64_t since[8]; /* when each connection came (handles are small numbers), for the Bluetooth page */
-static struct ble_npl_callout claim;
-static void advertise(void);
-
 static void phone_take(uint16_t conn)
 {
     ble_npl_callout_stop(&claim);
@@ -711,7 +718,7 @@ void ble_quiet(bool q)
 
 static void advertise(void)
 {
-    if (quiet) return; /* a link that just went down would call us back on air */
+    if (quiet || ble_gap_adv_active()) return; /* a link that just went down would call us back on air */
     /* puglik: named "Bangle.js Pip" - Gadgetbridge takes a device for a Bangle.js by its name - with the HID service
        for computers; the scan response lists the Nordic UART Gadgetbridge looks for */
     static const uint8_t adv[] = {2, 0x01, 0x06,       /* flags: general discoverable, LE only */
@@ -722,7 +729,6 @@ static void advertise(void)
     memcpy(rsp + 2, NUS.value, 16);
     ble_gap_adv_set_data(adv, sizeof adv);
     ble_gap_adv_rsp_set_data(rsp, sizeof rsp);
-    if (ble_gap_adv_active()) return;
     struct ble_gap_adv_params p = {.conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN};
     int32_t ms = BLE_HS_FOREVER;
     if (puglik_bt_save) { /* puglik: 30 ms while someone may be looking for us (ends with ADV_COMPLETE), then 1022.5 ms */

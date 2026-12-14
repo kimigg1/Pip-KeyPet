@@ -95,6 +95,8 @@ static void privacy_load(void)
 static int bright = 60; /* the panel's full brightness, % (puglik: 60 by default, the original had 80) */
 enum { PANEL_SETTINGS = 1, PANEL_FRAME = 2 };
 static TaskHandle_t panel_worker;
+static SemaphoreHandle_t dark_tick, mic_change;
+static volatile bool mic_wanted;
 int settings_brightness(void) { return bright; }
 void settings_bright(int pct)
 {
@@ -499,7 +501,8 @@ static void sensors_task(void *arg)
     bool gyro_on = true; /* qmi_init turns on both */
     float mic_peak = 0;
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(puglik_sense_save && !panel_want ? 40 : 20)); /* puglik: 25 a second while dark, 50 lit */
+        bool dark = !panel_want;
+        vTaskDelay(pdMS_TO_TICKS(puglik_sense_save && dark ? 40 : 20));
         int64_t now = esp_timer_get_time();
         if (panel_lit > 0) lit_us += now - last;
         float dt = (now - last) / 1e6f, a[3], g[3];
@@ -531,21 +534,36 @@ static void sensors_task(void *arg)
         theme_keep();
         pip_info_t in;
         static int64_t last_act; /* puglik: steps to Gadgetbridge every 10 minutes, as a Bangle.js does */
-        static int last_steps = -1;
-        bool send_steps = now - last_act > 600000000LL;
-        if (send_steps || now - last_log > 5000000) pip_get_info(&in);
-        if (send_steps) {
+        static int last_steps;
+        bool send_steps = now - last_act >= 600000000LL;
+        bool log_due = now - last_log > 5000000;
+        bool log_details = log_due && (!puglik_sense_save || bat.usb || DEV_MODE);
+        if (log_details) pip_get_info(&in);
+        /* Session steps survive midnight. Keep the delta until a phone is present. */
+        if (send_steps && gb_on()) {
+            int steps = pip_session_steps();
+            gb_steps(steps - last_steps);
+            last_steps = steps;
             last_act = now;
-            if (last_steps >= 0 && in.steps >= last_steps) gb_steps(in.steps - last_steps);
-            last_steps = in.steps;
         }
         int level = pip_display_level();
+        const char *screen = shell_where();
+        bool listen = !strcmp(screen, "noise") || (pip_mic_wanted() && (!puglik_sense_save || !strcmp(screen, "pip")));
+        if (puglik_sense_save && !level) listen = false;
+        if (listen != mic_wanted) {
+            mic_wanted = listen;
+            xSemaphoreGive(mic_change);
+        }
         if (level != panel_want) {
+            /* The panel discards frames in standby, including app transitions.
+               Refresh all layers once after wake to clear any old content. */
+            if (level && !panel_want) lv_obj_invalidate(lv_screen_active());
             panel_want = level;
             xTaskNotify(panel_worker, PANEL_SETTINGS, eSetBits);
         }
         bool quiet = (pip_eco_on() && !panel_want) || puglik_radio_off; /* saving energy: Bluetooth sleeps with the screen; puglik: or is off */
         ui_unlock();
+        if (dark) xSemaphoreGive(dark_tick);
         boot_prev = boot;
         if (quiet != ble_off) ble_off = quiet, ble_quiet(quiet);
         static bool pm_set; /* puglik: the first pass always sets the locks (boot holds them flat out) */
@@ -557,8 +575,8 @@ static void sensors_task(void *arg)
             lit_us = 0;
         }
 
-        if (now - last_log > 5000000) {
-            last_log = now;
+        if (log_due) last_log = now;
+        if (log_details) {
             char note[96]; /* the developer HUD's last line: what only the board knows */
             snprintf(note, sizeof note, "озу %u К · psram %.1f М · лицо %.0f мс", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
                      heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1048576.0f, face_ms[0]);
@@ -592,32 +610,64 @@ static void sensors_task(void *arg)
 #define AUDIO_RATE 16000
 #define MIC_GAIN_DB 24 /* ui/mic.c's MIC_SPL_OFFSET assumes this */
 
+/* The BSP starts both I2S channels. Opening the mic alone can also start
+   the TX clock. Open TX first so the codec driver owns it and releases its
+   PM lock on the last close, even if the user has disabled the voice. */
+static SemaphoreHandle_t codec_lock;
+static esp_codec_dev_handle_t speaker;
+static bool speaker_open;
+static esp_codec_dev_sample_info_t audio_format = {.sample_rate = AUDIO_RATE, .channel = 1, .bits_per_sample = 16};
+
+static bool open_speaker(void)
+{
+    if (!speaker_open && esp_codec_dev_open(speaker, &audio_format) == ESP_CODEC_DEV_OK) {
+        esp_codec_dev_set_out_vol(speaker, 70);
+        speaker_open = true;
+    }
+    return speaker_open;
+}
+
+static void close_speaker(void)
+{
+    if (speaker_open) esp_codec_dev_close(speaker);
+    speaker_open = false;
+}
+
 /* the ES7210 microphones on the same I2S as the speaker (so the same rate): 20 ms at a time into the meter */
 static void mic_task(void *arg)
 {
     esp_codec_dev_handle_t mic = bsp_audio_codec_microphone_init();
-    esp_codec_dev_sample_info_t fs = {.sample_rate = AUDIO_RATE, .channel = 1, .bits_per_sample = 16};
-    if (!mic || esp_codec_dev_open(mic, &fs) != ESP_CODEC_DEV_OK) {
+    if (!mic) {
         ESP_LOGW(TAG, "microphone init failed: no noise meter, no blowing");
         vTaskDelete(NULL);
     }
-    esp_codec_dev_set_in_gain(mic, MIC_GAIN_DB);
     static int16_t buf[AUDIO_RATE / 50];
-    bool open = true;
-    for (int k = 0;; k++) {
-        if (!open || k % 25 == 0) { /* twice a second: does anyone listen? (Pip's breath and bangs, the noise meter) */
-            ui_lock();
-            /* puglik: Pip listens only while his face is on a lit screen (an open I2S keeps the chip from sleeping) */
-            bool face = !puglik_sense_save || (panel_want > 0 && !strcmp(shell_where(), "pip"));
-            bool want = (pip_mic_wanted() && face) || !strcmp(shell_where(), "noise");
-            ui_unlock();
-            if (want != open) {
-                if (want) open = esp_codec_dev_open(mic, &fs) == ESP_CODEC_DEV_OK, esp_codec_dev_set_in_gain(mic, MIC_GAIN_DB);
-                else esp_codec_dev_close(mic), mic_stop(), open = false;
-                ESP_LOGI(TAG, "microphone %s", open ? "on" : "off");
+    bool open = false;
+    bool initial = true;
+    for (;;) {
+        if (!initial && !mic_wanted) {
+            if (open) {
+                xSemaphoreTake(codec_lock, portMAX_DELAY);
+                esp_codec_dev_close(mic);
+                xSemaphoreGive(codec_lock);
+                mic_stop();
+                open = false;
             }
+            xSemaphoreTake(mic_change, portMAX_DELAY);
+            continue;
         }
-        if (!open) { vTaskDelay(pdMS_TO_TICKS(puglik_sense_save ? 500 : 20)); continue; } /* puglik: not 50 wakeups a second */
+        if (!open) {
+            initial = false;
+            xSemaphoreTake(codec_lock, portMAX_DELAY);
+            bool playing = speaker_open;
+            open_speaker();
+            open = esp_codec_dev_open(mic, &audio_format) == ESP_CODEC_DEV_OK;
+            if (open) esp_codec_dev_set_in_gain(mic, MIC_GAIN_DB);
+            if (!playing) close_speaker();
+            xSemaphoreGive(codec_lock);
+            if (!open) xSemaphoreTake(mic_change, pdMS_TO_TICKS(1000));
+            continue;
+        }
         if (esp_codec_dev_read(mic, buf, sizeof buf) == ESP_CODEC_DEV_OK) mic_feed(buf, AUDIO_RATE / 50, AUDIO_RATE);
         else vTaskDelay(pdMS_TO_TICKS(20));
     }
@@ -628,12 +678,13 @@ static void wake_audio(void) { xSemaphoreGive(audio_request); }
 
 static void audio_task(void *arg)
 {
-    esp_codec_dev_handle_t spk = bsp_audio_codec_speaker_init();
-    if (!spk) {
+    speaker = bsp_audio_codec_speaker_init();
+    if (!speaker) {
         ESP_LOGW(TAG, "speaker init failed, Pip stays silent");
         vTaskDelete(NULL);
     }
-    esp_codec_dev_sample_info_t fs = {.sample_rate = AUDIO_RATE, .channel = 1, .bits_per_sample = 16};
+    codec_lock = xSemaphoreCreateMutex();
+    assert(codec_lock);
     xTaskCreate(mic_task, "mic", 3072, NULL, 4, NULL);
     static int16_t buf[256];
     bool open = false;
@@ -642,21 +693,24 @@ static void audio_task(void *arg)
             /* Keep the output warm across nearby chirps and let the last DMA block drain. */
             if (xSemaphoreTake(audio_request, open ? pdMS_TO_TICKS(250) : portMAX_DELAY) != pdTRUE &&
                 (puglik_sense_save || (!panel_want && !mic_on()))) {
-                esp_codec_dev_close(spk);
+                xSemaphoreTake(codec_lock, portMAX_DELAY);
+                close_speaker();
+                xSemaphoreGive(codec_lock);
                 open = false;
             }
             continue;
         }
         if (!open) {
-            open = esp_codec_dev_open(spk, &fs) == ESP_CODEC_DEV_OK;
+            xSemaphoreTake(codec_lock, portMAX_DELAY);
+            open = open_speaker();
+            xSemaphoreGive(codec_lock);
             if (!open) {
                 vTaskDelay(pdMS_TO_TICKS(250));
                 continue;
             }
-            esp_codec_dev_set_out_vol(spk, 70);
         }
         voice_render(buf, 256);
-        esp_codec_dev_write(spk, buf, sizeof buf);
+        esp_codec_dev_write(speaker, buf, sizeof buf);
     }
 }
 
@@ -784,6 +838,12 @@ static void panel_task(void *arg)
             ESP_LOGI(TAG, "screen %s", !panel_lit ? "off" : panel_lit < 100 ? "dimmed" : "on");
         }
         if (!(events & PANEL_FRAME)) continue;
+        if (!panel_lit) {
+            /* No TE pulse or SPI write while the controller is asleep. */
+            lv_display_flush_ready(disp_flushing);
+            xSemaphoreGive(flushed);
+            continue;
+        }
         int64_t t0 = esp_timer_get_time();
         xSemaphoreTake(te_sem, 0);                 /* an old pulse does not count */
         xSemaphoreTake(te_sem, pdMS_TO_TICKS(25)); /* go on regardless if TE ever stops */
@@ -835,15 +895,20 @@ static uint32_t tick_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); 
 static void lvgl_task(void *arg)
 {
     for (;;) {
-        BUSY_BEGIN(); /* puglik: full speed while LVGL renders and streams; the chip may sleep in the delay below */
+        bool sleeping = !panel_want && puglik_sense_save;
+        if (!sleeping) BUSY_BEGIN();
         ui_lock();
         uint32_t wait = lv_timer_handler();
         ui_unlock();
-        BUSY_END();
-        /* Pip's tick asks every 4 ms while a frame is drawn in the background, 16 ms otherwise (puglik); dark, nothing is drawn, so 20 times a second lets the chip sleep between */
-        uint32_t cap = panel_lit ? 16 : 50; /* puglik: 16 (a frame), not 10: room for the chip to sleep */
-        if (!panel_lit) wait = cap;
-        vTaskDelay(pdMS_TO_TICKS(wait < 1 ? 1 : wait > cap ? cap : wait));
+        if (!sleeping) BUSY_END();
+        if (!panel_want && puglik_sense_save) {
+            /* Share the sensor wakeup while dark. Keep touch and timers alive
+               even if a slow I2C device delays the next sample. */
+            xSemaphoreTake(dark_tick, pdMS_TO_TICKS(80));
+        } else {
+            uint32_t cap = panel_want ? 16 : 50;
+            vTaskDelay(pdMS_TO_TICKS(wait < 1 ? 1 : wait > cap ? cap : wait));
+        }
     }
 }
 
@@ -998,7 +1063,9 @@ void app_main(void)
     i2c_scan(bsp_i2c_get_handle());
 
     audio_request = xSemaphoreCreateBinary();
-    assert(audio_request);
+    dark_tick = xSemaphoreCreateBinary();
+    mic_change = xSemaphoreCreateBinary();
+    assert(audio_request && dark_tick && mic_change);
     voice_init(AUDIO_RATE);
     voice_on_request(wake_audio);
     ui_lock();
