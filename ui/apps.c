@@ -56,6 +56,7 @@ static struct {
     th_cell_t tc[MCOLS * 7 + 60];
     int nd;
     lv_point_precise_t pts[3][2], ticks[60][2];
+    int64_t displayed_second;
     lv_timer_t *timer;
 } ck;
 
@@ -73,7 +74,9 @@ static void matrix_set(int hh, int mm)
 
 static void clock_tick(lv_timer_t *t)
 {
-    (void)t;
+    int64_t now = shell_local_time();
+    if (t && ck.displayed_second == now) return;
+    ck.displayed_second = now;
     struct tm tm = local_now();
     pip_info_t in;
     pip_get_info(&in);
@@ -109,7 +112,7 @@ static void clock_tick(lv_timer_t *t)
         if (ck.wid) { /* puglik: the complications */
             char w[160];
             extras_widgets(w, sizeof w, in.steps);
-            lv_label_set_text(ck.wid, w);
+            if (strcmp(w, lv_label_get_text(ck.wid))) lv_label_set_text(ck.wid, w);
         }
     } else { /* CLOCK_BIG */
         lv_label_set_text_fmt(ck.info, "%02d:%02d", tm.tm_hour, tm.tm_min);
@@ -230,6 +233,7 @@ static struct {
     uint32_t end_tick, left_ms; /* left_ms when paused */
     lv_obj_t *arc, *time, *start;
     lv_timer_t *ui;
+    uint32_t shown_interval;
     /* the terminal face: a ring of 60 one-minute cells with a knob, block digits, two buttons */
     lv_obj_t *grid, *head, *sub, *go, *pause, *foot;
     th_cell_t tc[70 + 147 + 60 + 2]; /* "MM" while setting, "MM:SS" while counting, the ring, the knob */
@@ -284,8 +288,12 @@ static void timer_ui_term(void)
 
 static void timer_ui(lv_timer_t *t)
 {
-    (void)t;
     if (!tm_.open) return;
+    /* The terminal ring blinks twice a second. Only the digits change on other themes. */
+    uint32_t interval = timer_left() / 1000;
+    if (TH_TERMINAL && tm_.running) interval = interval * 2 + lv_tick_get() / 500 % 2;
+    if (t && interval == tm_.shown_interval) return;
+    tm_.shown_interval = interval;
     if (TH_TERMINAL) { timer_ui_term(); return; }
     uint32_t left = timer_left();
     bool fresh = !tm_.running && left == (uint32_t)tm_.minutes * 60000;
@@ -302,6 +310,7 @@ static void timer_watch(lv_timer_t *t) /* runs always: rings even when the app i
         tm_.running = false;
         tm_.left_ms = (uint32_t)tm_.minutes * 60000;
         shell_home();
+        pip_wake();
         pip_react(PIP_SURPRISED, 4, "time's up");
     }
 }

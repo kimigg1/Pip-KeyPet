@@ -1,5 +1,6 @@
 #include "pip.h"
 #include "face.h"
+#include "extras.h"
 #include "imu.h"
 #include "mic.h"
 #include "theme.h"
@@ -407,7 +408,7 @@ void pip_imu(float ax, float ay, float az, float dt)
     float k = fminf(1, dt * 5);
     pw.lp[0] += (ax - pw.lp[0]) * k, pw.lp[1] += (ay - pw.lp[1]) * k, pw.lp[2] += (az - pw.lp[2]) * k;
     if (s.imu.energy > 0.35f) pw.idle = 0; /* handled, not just carried */
-    if (pw.dozed) {
+    if (pw.dozed && !(s.imu.face_down && FEAT(PIP_F_FACEDOWN))) {
         float d = pw.lp[0] * pw.g[0] + pw.lp[1] * pw.g[1] + pw.lp[2] * pw.g[2];
         float n = sqrtf((pw.lp[0] * pw.lp[0] + pw.lp[1] * pw.lp[1] + pw.lp[2] * pw.lp[2]) * (pw.g[0] * pw.g[0] + pw.g[1] * pw.g[1] + pw.g[2] * pw.g[2]));
         if (n > 0.1f && d / n < 0.906f) light_up(); /* turned more than 25 degrees */
@@ -415,7 +416,7 @@ void pip_imu(float ax, float ay, float az, float dt)
     if (!FEAT(PIP_F_FACEDOWN)) ev &= ~(IMU_FACE_DOWN | IMU_FACE_UP);
     if (ev & IMU_FACE_DOWN) { react(PIP_ASLEEP, INFINITY, "face down"); pet_event(&s.pet, PET_SLEEP); s.dark_in = DARK_AFTER_S; }
     if (ev & IMU_FACE_UP) {
-        s.dark = false, s.dark_in = 0;
+        light_up(); /* restart the full timeout even after a long face-down sleep */
         int r = pet_event(&s.pet, PET_WAKE);
         react(r >= 0 ? r : PIP_SURPRISED, 1.5f, "woke up");
         blink();
@@ -429,8 +430,10 @@ void pip_imu(float ax, float ay, float az, float dt)
         else react(PIP_DIZZY, 3.0f, "dizzy");
     }
     if (ev & IMU_STEP) pet_event(&s.pet, PET_STEP);
-    if (ev & IMU_DTAP) still_dtap = true; /* puglik: the shell shows the time */
+    if ((ev & IMU_DTAP) && !(s.imu.face_down && FEAT(PIP_F_FACEDOWN))) still_dtap = true; /* puglik: the shell shows the time */
 }
+
+int pip_session_steps(void) { return s.imu.steps; }
 
 void pip_get_info(pip_info_t *o)
 {
@@ -512,7 +515,7 @@ static void effects(int fx, float dt)
     }
     animate(swear, N_SWEAR, dt);
     animate(drops, N_DROPS, dt);
-    lv_obj_set_pos(s.rain_cloud, SCR / 2 - 85 + (int32_t)(sinf(s.t * 0.7f) * 10), 26); /* the cloud drifts a little */
+    if (fx == FX_RAIN) lv_obj_set_pos(s.rain_cloud, SCR / 2 - 85 + (int32_t)(sinf(s.t * 0.7f) * 10), 26); /* the cloud drifts a little */
 }
 
 static void step(float dt, const mood_def_t *m)
@@ -601,10 +604,24 @@ static void update(float dt)
     int mood = s.react_mood >= 0 ? s.react_mood : s.mood;
     if (mood != s.shown) {
         /* his own mood swings get a comment now and then, not every time */
-        if (s.react_mood < 0 && s.t - s.last_voice > 15 && lv_rand(0, 100) < 35) say(mood_voice(mood));
+        if (!s.dark && s.react_mood < 0 && s.t - s.last_voice > 15 && lv_rand(0, 100) < 35) say(mood_voice(mood));
         s.shown = mood;
         s.next_look = 0;
         s.squash.v -= 3.0f; /* anticipation: squash first, the spring overshoots into a stretch */
+    }
+    if (s.dark && s.intro < 0 && pip_still_skip_on()) {
+        /* Reactions and pet time still advance. Do not integrate seven springs,
+           generate gaze targets or blink behind a sleeping display. */
+        s.t += dt;
+        s.glance_left = s.blink_preview = 0;
+        s.blink_t = s.wink_t = -1;
+        s.squash = s.tremble = (spring_t){0};
+        if (s.text_shown) {
+            s.text_shown = NULL;
+            lv_label_set_text(s.text, "");
+        }
+        effects(FX_NONE, dt);
+        return;
     }
     const mood_def_t *m = &moods[mood];
     /* waking up after power-on: out of black, sleepy and lopsided, a shake, then off he goes */
@@ -1019,7 +1036,7 @@ static void touch_cb(lv_event_t *e)
         /* a quick one-way flick is a swipe to the apps; slow back-and-forth strokes stay petting */
         bool swipe = ms < 450 && fabsf(dx) > 110 && fabsf(dy) < fabsf(dx) * 0.6f && s.path < fabsf(dx) * 1.4f;
         if (code == LV_EVENT_RELEASED && swipe && s.on_swipe) s.on_swipe(dx < 0 ? -1 : 1);
-        else if (code == LV_EVENT_RELEASED && ms < TAP_MS && s.path < 25) poke();
+        else if (code == LV_EVENT_RELEASED && ms < TAP_MS && s.path < 25 && !extras_stop()) poke();
     }
 }
 

@@ -58,6 +58,9 @@ void gb_link(bool up)
     phone_link(up ? PHONE_ON : PHONE_OFF, 0);
     if (!up) {
         gb_found();
+        g.playing = g.has_track = false;
+        g.track[0] = g.artist[0] = 0;
+        g.dur = g.pos = 0;
         if (g.call_uid) phone_call(0, NULL, NULL), g.call_uid = 0;
         phone_track(NULL, NULL, 0, 0, false);
         return;
@@ -140,12 +143,19 @@ static void message(int o)
         if (gb_on_weather) gb_on_weather();
     } else if (!strcmp(t, "alarm")) {
         int d = gbjs_get(j, o, "d");
-        g.nalarms = 0;
-        for (int c = d >= 0 ? j->n[d].child : -1; c >= 0 && g.nalarms < GB_ALARMS; c = j->n[c].next) {
-            gb_alarm_t *a = &g.alarms[g.nalarms++];
-            a->h = (uint8_t)gbjs_num(j, c, "h", 0), a->m = (uint8_t)gbjs_num(j, c, "m", 0);
-            a->rep = (uint8_t)gbjs_num(j, c, "rep", 0), a->on = gbjs_bool(j, c, "on", true);
+        if (d < 0 || j->n[d].type != GBJS_ARR) return;
+        gb_alarm_t alarms[GB_ALARMS];
+        int count = 0;
+        for (int c = j->n[d].child; c >= 0 && count < GB_ALARMS; c = j->n[c].next) {
+            double h = gbjs_num(j, c, "h", -1), m = gbjs_num(j, c, "m", -1);
+            double rep = gbjs_num(j, c, "rep", 0);
+            /* Reject the whole update before overwriting a working schedule. */
+            if (!(h >= 0 && h < 24 && m >= 0 && m < 60 && rep >= 0 && rep <= 127)) return;
+            if (h != (int)h || m != (int)m || rep != (int)rep) return;
+            alarms[count++] = (gb_alarm_t){(uint8_t)h, (uint8_t)m, (uint8_t)rep, gbjs_bool(j, c, "on", true)};
         }
+        memcpy(g.alarms, alarms, count * sizeof *alarms);
+        g.nalarms = count;
         if (gb_on_alarms) gb_on_alarms();
     }
 }

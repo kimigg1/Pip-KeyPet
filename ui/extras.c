@@ -174,14 +174,15 @@ void extras_findphone_close(void)
 static struct {
     int phase; /* 0 idle, 1 work, 2 rest */
     bool paused;
-    int left, rounds;
+    int rounds;
+    uint32_t remaining_ms, last_tick;
     lv_obj_t *time, *what;
 } po;
 
 static void pomo_show(void)
 {
     if (!po.time) return;
-    int l = po.phase ? po.left : WORK_S;
+    int l = po.phase ? (int)((po.remaining_ms + 999) / 1000) : WORK_S;
     lv_label_set_text_fmt(po.time, "%02d:%02d", l / 60, l % 60);
     static const char *const word[] = {"верхняя кнопка — старт", "работаем", "отдыхаем"};
     lv_label_set_text_fmt(po.what, "%s%s\nподходов: %d", word[po.phase], po.paused ? " (пауза)" : "", po.rounds);
@@ -190,9 +191,28 @@ static void pomo_show(void)
 static void pomo_tick(void)
 {
     if (!po.phase || po.paused) return;
-    if (--po.left > 0) { pomo_show(); return; }
-    if (po.phase == 1) po.rounds++, po.phase = 2, po.left = REST_S; /* a round done: rest */
-    else po.phase = 1, po.left = WORK_S;                           /* rested: back to work */
+    /* LVGL can service a one-second timer late, particularly in standby.
+       Subtract elapsed time and carry the overshoot into the next phase. */
+    uint32_t now = lv_tick_get();
+    uint32_t elapsed = now - po.last_tick;
+    po.last_tick = now;
+    if (elapsed < po.remaining_ms) {
+        po.remaining_ms -= elapsed;
+        pomo_show();
+        return;
+    }
+    while (elapsed >= po.remaining_ms) {
+        elapsed -= po.remaining_ms;
+        if (po.phase == 1) {
+            po.rounds++;
+            po.phase = 2;
+            po.remaining_ms = REST_S * 1000;
+        } else {
+            po.phase = 1;
+            po.remaining_ms = WORK_S * 1000;
+        }
+    }
+    po.remaining_ms -= elapsed;
     if (!po.time) shell_home(); /* not looking at the app: Pip calls from his face */
     pip_wake();
     pip_react(po.phase == 2 ? PIP_HAPPY : PIP_CURIOUS, 4, "time's up"); /* the timer's tune, glad or eager */
@@ -216,8 +236,15 @@ void extras_pomodoro_close(void) { po.time = po.what = NULL; }
 bool extras_pomodoro_button(int id)
 {
     if (id != PIP_BTN_PWR) return false;
-    if (!po.phase) po.phase = 1, po.left = WORK_S, po.paused = false, pip_react(PIP_HAPPY, 2, "let's go");
-    else po.paused = !po.paused;
+    if (!po.phase) {
+        po.phase = 1;
+        po.remaining_ms = WORK_S * 1000;
+        pip_react(PIP_HAPPY, 2, "let's go");
+    } else {
+        pomo_tick();
+        po.paused = !po.paused;
+    }
+    po.last_tick = lv_tick_get();
     pomo_show();
     return true;
 }

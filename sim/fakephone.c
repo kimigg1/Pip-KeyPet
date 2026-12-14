@@ -75,6 +75,8 @@ void fake_gb(int what)
         /* 9 */ "\x10setTime(1794700000);E.setTimeZone(4);(s=>s&&(s.timezone=4,require('Storage').write('setting.json',s)))(require('Storage').readJSON('setting.json',1))\n",
         /* 10 */ "\x10GB({\"t\":\"alarm\",\"d\":[{\"h\":12,\"m\":1,\"rep\":127,\"on\":true}]})\n", /* the sim starts at 12:00 local */
         /* 11 */ "\x10GB({\"t\":\"alarm\",\"d\":[{\"h\":12,\"m\":1,\"rep\":0,\"on\":true}]})\n", /* the sim starts at 12:00 local */
+        /* 12 */ "\x10GB({\"t\":\"alarm\",\"d\":[{\"h\":256,\"m\":1}]})\n",
+        /* 13 */ "\x10GB({\"t\":\"alarm\",\"d\":[]})\n",
     };
     if (what == 0) { gb_link(false); return; }
     if (!gb_on()) {

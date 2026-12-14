@@ -59,6 +59,7 @@ void pip_game(int result);                        /* PIP_GAME_*, his side: he be
 enum { PIP_CALL_ANSWERED, PIP_CALL_DECLINED, PIP_CALL_MISSED, PIP_PAIRED };
 void pip_phone(int what);                         /* PIP_CALL_*: how a call went, the phone paired */
 void pip_note(void);                              /* a new notification: a pile of them at once dismays him */
+int pip_session_steps(void); /* cumulative IMU count since boot */
 void pip_get_info(pip_info_t *out);
 const char *pip_mood_name(int mood);
 void pip_react(int mood, float secs, const char *name); /* show a mood for a while, e.g. when the timer rings */
