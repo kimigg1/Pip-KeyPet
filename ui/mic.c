@@ -1,5 +1,6 @@
 #include "mic.h"
 #include <math.h>
+#include <string.h>
 
 /* dB SPL = dBFS + this. ponytail: a guess from a typical MEMS mic (-26 dBFS at 94 dB SPL) and the gain the
    firmware sets; calibrate against a phone meter app held next to it and change the one number. */
@@ -13,24 +14,32 @@
 static struct {
     bool on, blowing;
     float dc, hp_lp, low;    /* filter states */
-    double e, e_raw, e_low;  /* energy of the current 25 ms block: for the meter, and for breath (all of it, the low part) */
-    int n, block;
+    float e, e_raw, e_low;  /* energy of the current 25 ms block: for the meter, and for breath (all of it, the low part) */
+    int n, block, rate;
+    float a_dc, a_hp, a_low;
     float power, db;         /* smoothed */
     float blow_t, calm_t;
 } m = {.db = 0};
 
 void mic_feed(const int16_t *s, int n, int rate)
 {
-    float a_dc = 1 - expf(-2 * 3.14159f * 20 / rate), a_hp = 1 - expf(-2 * 3.14159f * HP_HZ / rate), a_low = 1 - expf(-2 * 3.14159f * LOW_HZ / rate);
-    m.block = rate / 40;
+    if (rate < 40) return;
+    if (rate != m.rate) {
+        mic_stop();
+        m.rate = rate;
+        m.block = rate / 40;
+        m.a_dc = 1 - expf(-2 * 3.14159f * 20 / rate);
+        m.a_hp = 1 - expf(-2 * 3.14159f * HP_HZ / rate);
+        m.a_low = 1 - expf(-2 * 3.14159f * LOW_HZ / rate);
+    }
     m.on = true;
     for (int i = 0; i < n; i++) {
         float x = s[i] / 32768.0f;
-        m.dc += (x - m.dc) * a_dc;
+        m.dc += (x - m.dc) * m.a_dc;
         float z = x - m.dc;          /* breath lives low: only the DC goes */
-        m.hp_lp += (x - m.hp_lp) * a_hp;
+        m.hp_lp += (x - m.hp_lp) * m.a_hp;
         float y = x - m.hp_lp;       /* the meter leaves the rumble out */
-        m.low += (z - m.low) * a_low;
+        m.low += (z - m.low) * m.a_low;
         m.e += y * y, m.e_raw += z * z, m.e_low += m.low * m.low;
         if (++m.n < m.block) continue;
         /* a block: the level (RMS against full scale, so a full-scale sine is -3 dBFS), smoothed like a meter's "fast" */
@@ -47,6 +56,10 @@ void mic_feed(const int16_t *s, int n, int rate)
 }
 
 bool mic_on(void) { return m.on; }
-void mic_stop(void) { m.on = m.blowing = false, m.blow_t = 0, m.power = 0, m.db = 0; }
+void mic_stop(void)
+{
+    /* A partial block or a filter tail must not bleed into the next recording. */
+    memset(&m, 0, sizeof m);
+}
 float mic_db(void) { return m.db; }
 bool mic_blowing(void) { return m.blowing; }

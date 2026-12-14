@@ -35,8 +35,9 @@ int imu_feed(imu_t *m, float ax, float ay, float az, float dt)
     m->t += dt;
 
     /* tilt: the accelerometer reads "up", so downhill is -a; compare with the slowly adapting hand pose */
-    m->bx = lp(m->bx, ax, dt, HAND_POSE_S);
-    m->by = lp(m->by, ay, dt, HAND_POSE_S);
+    float pose_gain = 1 - expf(-dt / HAND_POSE_S);
+    m->bx += (ax - m->bx) * pose_gain;
+    m->by += (ay - m->by) * pose_gain;
     m->tilt_x = clamp1(-(ax - m->bx) * TILT_GAIN);
     m->tilt_y = clamp1((ay - m->by) * TILT_GAIN); /* device y is up, screen y is down */
 

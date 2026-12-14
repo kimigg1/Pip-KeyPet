@@ -86,6 +86,16 @@ static inline uint16_t pug_mix565(uint16_t a, uint16_t b, int mix)
     return (uint16_t)(x | (x >> 16));
 }
 
+/* A scanline is uniform between the lids and the pupil. Fill these runs in
+   RGB565 pairs without reading the framebuffer or testing each pixel. */
+static inline void pug_fill(uint16_t *row, int x, int end, uint16_t color)
+{
+    if (x < end && ((uintptr_t)(row + x) & 2)) row[x++] = color;
+    uint32_t pair = (uint32_t)color << 16 | color;
+    for (; x + 1 < end; x += 2) memcpy(row + x, &pair, sizeof pair);
+    if (x < end) row[x] = color;
+}
+
 FACE_HOT static void pug_rows(void *ctx, int start, int end)
 {
     pug_frame_t *fr = ctx;
@@ -114,20 +124,27 @@ FACE_HOT static void pug_rows(void *ctx, int start, int end)
             float radius = sqrt_fast(e->pupil_size * e->pupil_size - dy * dy);
             bool pupil = radius > 0 && e->blink < .95f && e->sleepy < .97f;
             uint16_t *row = fr->buf + y * fr->width;
-            for (int x = x0; x <= x1; x++) {
-                float edge = mn(x + 1.0f - left, right - x);
-                if (edge >= 1 && (!pupil || fabsf(x + .5f - cx) > radius + .5f)) {
-                    row[x] = solid;
+            int inside = maxi(x0, (int)ceilf(left));
+            int end = mini(x1 + 1, (int)floorf(right));
+            int pupil_left = pupil ? (int)floorf(cx - radius) - 1 : end;
+            int pupil_right = pupil ? (int)ceilf(cx + radius) + 1 : end;
+            for (int x = x0; x <= x1; ) {
+                if (x >= inside && x < end && (x < pupil_left || x >= pupil_right)) {
+                    int stop = x < pupil_left ? mini(end, pupil_left) : end;
+                    pug_fill(row, x, stop, solid);
+                    x = stop;
                     continue;
                 }
+                float edge = mn(x + 1.0f - left, right - x);
                 /* This halo covers just the adjacent pixels. The solid rows use
                    the fast path above, with blending limited to the two edges. */
                 int cover = (int)(32 * clamp01(edge));
                 if (cover == 0) cover = (int)(3 * clamp01(1 + edge));
-                if (!cover) continue;
+                if (!cover) { x++; continue; }
                 float spot = pupil ? clamp01(radius + .5f - fabsf(x + .5f - cx)) : 0;
                 uint16_t color = spot > 0 ? pug_mix565(pink, dot, (int)(32 * spot)) : pink;
                 row[x] = swap_if(pug_mix565(swap_if(row[x], sw), color, cover), sw);
+                x++;
             }
         }
     }
