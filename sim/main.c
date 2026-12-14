@@ -106,10 +106,11 @@ static void run_event(const char *ev)
 {
     int x, y;
     if (ev[0] == '~') { /* USB protocol, with underscores instead of spaces */
-        char msg[196], out[976];
+        char msg[196], out[1600];
         snprintf(msg,sizeof msg,"%s",ev+1);
         for (char *p=msg; *p; p++) if (*p=='_') *p=' ';
         chat_usb(msg,out,sizeof out);
+        if (*out) fputs(out, stdout);
     }
     else if (ev[0] == 'k') pip_key(ev[1]);
     else if (ev[0] == 'u') ptr.down = false;

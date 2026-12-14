@@ -110,45 +110,75 @@ if __name__ == "__main__" and "--test" in sys.argv:
     print(b[:120],url,flush=True)
 
 def exchange(port, command, prefix, timeout=.45):
+    # pySerial.readline() on Windows issues a read for each byte. Drain queued
+    # bytes in blocks and retain incomplete lines across reads instead.
     port.write(b"gc " + command + b"\n")
     deadline = time.monotonic() + timeout
+    buf = bytearray()
     while time.monotonic() < deadline:
-        line = port.readline(2048)
-        if prefix in line:
-            return line[line.index(prefix):].strip()
+        buf.extend(port.read(max(1, min(port.in_waiting, 4096))))
+        while b"\n" in buf:
+            line, _, buf = buf.partition(b"\n")
+            if prefix in line:
+                return bytes(line[line.index(prefix):].strip())
+        if len(buf)>8192:
+            buf.clear()
     return b""
 
 
-def receive(port):
-    """Read one request by offset. A gap or a corrupt packet restarts the read."""
-    block = exchange(port, b"P 0 0", b"@G ", .38)
-    if not block:
-        raise TimeoutError("USB poll")
-    if block == b"@G idle":
-        time.sleep(.26)
-        return None
+def receive(port, benchmark=False):
+    """Stream by byte offset. Commit voice only after a final Z packet."""
+    import base64
     data = bytearray()
-    while block:
-        fields = block.split()
-        if len(fields)!=7:
-            return None
-        _, sid, kind, size, offset, fresh, hexdata = fields
-        if not sid.isdigit() or not size.isdigit() or not offset.isdigit():
-            return None
-        if not data:
-            request = sid, kind, size, fresh
-        if request!=(sid,kind,size,fresh) or int(offset)!=len(data) or int(size)>320000:
+    sid = b"99" if benchmark else b"0"
+    op = b"T" if benchmark else b"S"
+    voice = False
+    retries = 0
+    start = time.monotonic()
+    while time.monotonic()-start < 30:
+        cmd = op + b" " + sid + b" " + str(len(data)).encode()
+        block = exchange(port,cmd,b"@G ",.3)
+        if block == b"@G idle":
+            # Cancelled recording: discard any provisional bytes.
+            time.sleep(.09)
             return None
         try:
-            data.extend(bytes.fromhex(hexdata.decode("ascii")))
+            _, current, kind, size, offset, fresh, encoded = block.split()
+            if not (current.isdigit() and size.isdigit() and offset.isdigit()):
+                raise ValueError()
+            if sid!=b"0" and sid!=current:
+                return None
+            if int(offset)!=len(data) or int(size)>320000 or int(size)<len(data):
+                raise ValueError()
+            live = kind in (b"A", b"Z")
+            if live:
+                part = b"" if encoded==b"-" else base64.b64decode(encoded, validate=True)
+                if len(part)!=min(1152,int(size)-len(data)):
+                    raise ValueError()
+            else:
+                if voice or kind not in (b"V", b"R", b"L", b"Q"):
+                    raise ValueError()
+                part = bytes.fromhex(encoded.decode("ascii"))
+                if not part or len(data)+len(part)>int(size):
+                    raise ValueError()
         except ValueError:
-            return None
+            retries += 1
+            if retries>=4:
+                raise TimeoutError("USB poll")
+            continue
+        retries=0
+        sid=current
+        data.extend(part)
+        if live:
+            voice=True
+            if kind==b"A":
+                if len(data)==int(size):
+                    time.sleep(.017)
+                continue
+            kind=b"V"
         if len(data)==int(size):
-            return sid, kind, fresh==b"1", bytes(data)
-        if not hexdata or len(data)>int(size):
-            return None
-        block = exchange(port,b"P "+sid+b" "+str(len(data)).encode(),b"@G ")
-    return None
+            return sid,kind,fresh==b"1",bytes(data)
+    raise TimeoutError("USB audio deadline")
 
 
 def send(port, sid, msg, error=False):
@@ -242,7 +272,9 @@ def serve(port):
                         raise ValueError()
                     message,url=ask_connected(port, text, BASE if fresh else url)
                 elif kind==b"V":
+                    t=time.monotonic()
                     message=speech(data)
+                    print("ASR ms",round(1000*(time.monotonic()-t)),flush=True)
                 elif kind in (b"R",b"L"):
                     message=swipe(data, int(kind==b"L"))
                 else:
@@ -260,6 +292,14 @@ def serve(port):
 
 if __name__=="__main__" and "--test" not in sys.argv:
     import serial
+    from threading import Thread
+    def warmup():
+        try:
+            speech(bytes(16000))
+            print("Speech ready",flush=True)
+        except Exception as exc:
+            print("ASR warmup",type(exc).__name__,flush=True)
+    Thread(target=warmup,daemon=True).start()
     while True:
         try:
             connect()

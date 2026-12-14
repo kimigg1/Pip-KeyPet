@@ -43,6 +43,15 @@ def check(name, cond, info):
     return cond
 
 ok = True
+# Exercise the exact firmware voice encoder, including padding on the last packet.
+import base64
+wire = subprocess.run([sim, "--out", os.path.join(tmp,"wire.png"), "--secs","1",
+                       "--events","0.1:~T_98_0 0.2:~T_98_319996 0.3:~T_98_320000"],
+                      check=True,capture_output=True,text=True).stdout
+packets = [x.split() for x in wire.splitlines() if x.startswith("@G 98 Z ")]
+ok &= check("USB PCM frames, last partial block and zero-length finish",
+            len(packets)==3 and base64.b64decode(packets[0][-1])==bytes(range(256))*4+bytes(range(128))
+            and base64.b64decode(packets[1][-1])==bytes(range(252,256)) and packets[2][-1]=="-",len(packets))
 r = subprocess.run([os.path.join(os.path.dirname(sim), "face_test")], capture_output=True, text=True)
 ok &= check("renderer: no clipped or shaved eyes (face_test)", r.returncode == 0, r.stderr.strip())
 imgs = {n: run(e, name=n)[0] for n, e in [("left", "0:k5 0.1:d20,233"), ("right", "0:k5 0.1:d446,233"), ("up", "0:k5 0.1:d233,20")]}

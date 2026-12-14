@@ -313,6 +313,10 @@ static void debug_task(void *arg)
     (void)arg;
     usb_serial_jtag_driver_config_t cfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
     cfg.rx_buffer_size = 512;
+    /* BYTEBUF accepts a write only if the entire frame fits. */
+    static char packet[1600];
+    cfg.tx_buffer_size = 2048;
+    _Static_assert(sizeof packet <= 2048, "chat frame exceeds USB TX ring");
     ble_lines = xQueueCreateWithCaps(8, 160, MALLOC_CAP_SPIRAM); /* internal RAM is the scarce one */
     hist_load();
     if (usb_serial_jtag_driver_install(&cfg) != ESP_OK) vTaskDelete(NULL);
@@ -340,11 +344,16 @@ static void debug_task(void *arg)
                         if (!link_until) esp_pm_lock_acquire(link);
                         link_until = esp_timer_get_time()+5000000;
                     }
-                    static char packet[976];
                     ui_lock();
                     chat_usb(line+3,packet,sizeof packet);
                     ui_unlock();
-                    if (*packet) usb_serial_jtag_write_bytes(packet,strlen(packet),pdMS_TO_TICKS(80));
+                    if (*packet) {
+                        size_t size = strlen(packet);
+                        if (usb_serial_jtag_write_bytes(packet,size,pdMS_TO_TICKS(80)) != (int)size) {
+                            /* No cursor advances here. Host can retry the same offset. */
+                            usb_serial_jtag_write_bytes("@G retry\n",9,pdMS_TO_TICKS(20));
+                        }
+                    }
                 } else command(line);
                 len = 0;
             }

@@ -16,7 +16,7 @@ class Link:
         pos = int(off)
         if op == b"H":
             self.line = b"@H "+sid+b" 1 1\n"
-        elif op == b"P":
+        elif op == b"S":
             packet = self.data[pos:pos+459].hex()
             self.line = f"@G 9 V {len(self.data)} {pos} 0 {packet}\n".encode()
         elif op == b"D":
@@ -27,8 +27,13 @@ class Link:
             assert op == b"F" and pos == len(self.result)
             self.line = f"@A 9 {pos}\n".encode()
 
-    def readline(self, _):
-        return self.line
+    @property
+    def in_waiting(self):
+        return min(47,len(self.line))
+
+    def read(self, n):
+        block,self.line=self.line[:n],self.line[n:]
+        return block
 
 
 class CompanionTests(unittest.TestCase):
@@ -49,6 +54,17 @@ class CompanionTests(unittest.TestCase):
             self.assertTrue(pc.send(port,b"9","Привет! "*500))
             self.assertLess(len(port.result),4096)
             self.assertTrue(port.result.decode().startswith("Привет!"))
+
+    def test_live_audio(self):
+        blocks = [b"@G 8 A 3 0 0 YWJj",b"@G 8 A 3 3 0 -",b"@G retry",
+                  b"@G 8 Z 6 3 0 ZGVm"]
+        with patch.object(pc,"exchange",side_effect=blocks) as wire:
+            self.assertEqual(pc.receive(None),(b"8",b"V",False,b"abcdef"))
+            self.assertEqual(wire.call_args_list[-1].args[1],b"S 8 3")
+        with patch.object(pc,"exchange",side_effect=[blocks[0],b"@G idle"]):
+            self.assertIsNone(pc.receive(None))
+        with patch.object(pc,"exchange",side_effect=[blocks[0],b"@G 8 Z 3 3 0 -"]):
+            self.assertEqual(pc.receive(None)[-1],b"abc")
 
     def test_swipe(self):
         for lang, word in ((0,"привет"),(0,"как"),(0,"дела"),(1,"hello")):

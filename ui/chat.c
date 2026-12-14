@@ -57,7 +57,7 @@ static void cancel_recording(void)
 static void request(char kind, int len)
 {
     if (!online()) { cancel_recording(); note("Запусти чат на ПК"); return; }
-    if (!++seq) ++seq;
+    if (kind != 'V' && !++seq) ++seq;
     c->sent = lv_tick_get();
     c->length = len;
     c->kind = kind;
@@ -103,6 +103,36 @@ static void finish(char kind, bool ok)
     }
 }
 
+/* S polls the growing PCM buffer while the key is held. A is provisional,
+   Z marks release, even if the last samples have already been read.
+   T uses the same encoder with a deterministic pattern, never the microphone. */
+static void audio_packet(char *out, size_t cap, const uint8_t *pcm, unsigned size,
+                         unsigned id, unsigned at, char kind)
+{
+    static const char digits[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if (at > size || cap < 64) return;
+    unsigned end = size-at > 1152 ? at+1152 : size;
+    size_t n = snprintf(out,cap,"@G %u %c %u %u 0 ",id,kind,size,at);
+    if (n + 4*((end-at+2)/3) + 3 > cap) return;
+    if (at == end) out[n++]='-';
+    while (at < end) {
+        unsigned left=end-at, x=0;
+        for (int j=0;j<3;j++) {
+            x <<= 8;
+            if (at<end) {
+                x |= pcm ? pcm[at] : (uint8_t)at;
+                at++;
+            }
+        }
+        out[n++]=digits[x>>18];
+        out[n++]=digits[(x>>12)&63];
+        out[n++]=left<2 ? '=' : digits[(x>>6)&63];
+        out[n++]=left<3 ? '=' : digits[x&63];
+    }
+    out[n++]='\n';
+    out[n]=0;
+}
+
 /* P = poll/read by byte offset. D = response block, F/E = done/error.
    Only the USB reader calls this, never BLE. No arbitrary commands in replies. */
 void chat_usb(const char *s, char *out, size_t cap)
@@ -118,6 +148,19 @@ void chat_usb(const char *s, char *out, size_t cap)
         snprintf(out,cap,"@H %u %d %d\n",id,c && c->screen != NULL,c && c->keys);
         return;
     }
+    if (op == 'T') {
+        audio_packet(out,cap,NULL,SAMPLES*2,id,at,'Z');
+        return;
+    }
+    if (op == 'S') {
+        bool live = chat_recording();
+        if (c && (live || c->kind=='V')) {
+            audio_packet(out,cap,(const uint8_t *)c->audio,c->samples*2,
+                         seq,id == seq ? at : 0,live ? 'A' : 'Z');
+            return;
+        }
+        op = 'P';
+    }
     if (!c || !c->kind) {
         if (op == 'P') snprintf(out,cap,"@G idle\n");
         return;
@@ -126,6 +169,7 @@ void chat_usb(const char *s, char *out, size_t cap)
         if (id != seq || at >= (unsigned)c->length) at = 0;
         const uint8_t *data = c->kind == 'V' ? (const uint8_t *)c->audio :
                               c->kind == 'Q' ? (const uint8_t *)c->text : c->xy;
+        if (cap > 976) cap = 976; /* legacy text frames */
         int n = snprintf(out,cap,"@G %u %c %d %u %d ",(unsigned)seq,c->kind,c->length,at,c->fresh);
         const char *hex = "0123456789abcdef";
         while (at < (unsigned)c->length && n+4 < (int)cap) {
@@ -222,6 +266,7 @@ static void voice(lv_event_t *e)
         if (!c->audio) { note("Не хватает памяти"); return; }
         c->press = lv_tick_get();
         c->samples = 0;
+        if (!++seq) ++seq; /* one id from the first samples to release */
         atomic_store(&recording,true);
     } else if ((code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) && chat_recording()) {
         atomic_store(&recording,false);
