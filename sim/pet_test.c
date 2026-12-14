@@ -147,14 +147,26 @@ int main(void)
     pet_event(&q, PET_SLEEP);
     CHECK(q.after_mood < 0, "sleep wipes an aftertaste");
 
-    /* poked again and again: angry, furious, red, swearing; then annoyed for a minute */
+    /* poked again and again: angry, furious, red, swearing; then briefly annoyed */
     q = fresh();
     int ladder[] = {PIP_ANGRY, PIP_FURIOUS, PIP_RAGE, PIP_SWEARING};
     for (int i = 0; i < 4; i++) {
-        for (int j = 0; j < 3; j++) pet_event(&q, PET_POKE);
+        for (int j = 0; j < 6; j++) pet_event(&q, PET_POKE);
         CHECK(pet_event(&q, PET_FED_UP) == ladder[i], "the poke ladder");
     }
     CHECK(pet_mood(&q, 0) == PIP_ANNOYED, "fed up -> annoyed for a while");
+
+    for (int i = 0; i < 500; ++i) pet_event(&q, PET_POKE);
+    CHECK(q.annoy == 12, "even hundreds of pokes are bounded");
+    pet_t waiting = q;
+    pet_update(&waiting, waiting.last + 15, 0);
+    CHECK(waiting.after_mood < 0 && waiting.annoy > 0, "anger passes before irritation fades");
+    pet_update(&waiting, waiting.last + 105, 0);
+    CHECK(waiting.annoy == 0, "calm after two minutes without petting");
+    pet_event(&q, PET_STROKE);
+    CHECK(q.annoy == 10 && q.after_mood < 0, "first stroke clears the grudge");
+    for (int i = 0; i < 5; i++) pet_event(&q, PET_STROKE);
+    CHECK(q.annoy == 0, "six strokes calm even maximum irritation");
 
     /* back after hours alone: glad, or sulking until stroked */
     q = fresh();

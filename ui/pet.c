@@ -42,7 +42,7 @@ pet_tune_t pet_tune = {
     .waking_min = 15, .walk_now = 20,
     .away_h = 4, .sulk_love = 0.35f,
     .after_win = 180, .after_lose = 120, .after_record = 120, .after_fright = 30, .after_flood = 60, .after_sulk = 180,
-    .after_missed = 60, .after_fed_up = 60,
+    .after_missed = 60, .after_fed_up = 15,
     .loud_db = 75, .loud_jump = 20, .shock_db = 88,
     .flood_n = 3, .flood_s = 10,
     .furious = 5, .rage = 8, .swear = 11,
@@ -119,7 +119,7 @@ static void advance(pet_t *p, int64_t t, int dt, int tz_min)
         bool night = hour >= 23 || hour < 7;
         if (((night && p->energy < 0.6f) || p->energy < 0.06f) && t >= p->up_until) p->asleep = true, p->after_mood = -1;
     }
-    p->annoy = fmaxf(0, p->annoy - dt / 90.0f);
+    p->annoy = fmaxf(0, p->annoy - dt / 10.0f);
     p->stride *= expf(-dt / 30.0f);
     if (p->after_mood >= 0 && t + dt >= p->after_until) p->after_mood = -1;
     p->food = clamp01(p->food), p->energy = clamp01(p->energy), p->fun = clamp01(p->fun);
@@ -164,19 +164,20 @@ int pet_event(pet_t *p, int ev)
         return bored ? PIP_YES : PIP_HAPPY;
     }
     case PET_STROKE:
-        p->love = clamp01(p->love + 0.05f), p->fun = clamp01(p->fun + 0.01f);
-        if (p->after_mood >= 0 && p->after_why == PET_AFTER_SULK) p->after_mood = -1; /* made up */
+        p->annoy = fmaxf(0, p->annoy - 2.0f); /* one event per half second of stroking */
+        p->love = clamp01(p->love + 0.08f), p->fun = clamp01(p->fun + 0.01f);
+        if (p->after_mood >= 0 && (p->after_why == PET_AFTER_SULK || p->after_why == PET_AFTER_FED_UP)) p->after_mood = -1; /* made up */
         return -1;
-    case PET_POKE: p->annoy += 1, p->love = clamp01(p->love - 0.01f); return -1;
+    case PET_POKE: p->annoy = fminf(PET_ANNOY_MAX, p->annoy + 0.5f); return -1;
     case PET_STEP:
         p->steps_today++, p->walk = clamp01(p->walk + WALK_PER_STEP), p->fun = clamp01(p->fun + 0.00005f);
         p->stride = fminf(p->stride + 1, 100);
         return -1;
-    case PET_SHAKE: p->annoy += 0.5f, p->fun = clamp01(p->fun + 0.03f); return -1;
+    case PET_SHAKE: p->annoy = fminf(PET_ANNOY_MAX, p->annoy + 0.5f), p->fun = clamp01(p->fun + 0.03f); return -1;
     case PET_WAKE: {
         if (!p->asleep) return -1;
         bool again = p->woke_at && p->last - p->woke_at < (int64_t)(k->rewake_min * 60);
-        p->asleep = p->bedded = false, p->annoy += 1, p->up_until = p->last + 10 * 60, p->woke_at = p->last;
+        p->asleep = p->bedded = false, p->annoy = fminf(PET_ANNOY_MAX, p->annoy + 1), p->up_until = p->last + 10 * 60, p->woke_at = p->last;
         return again ? PIP_INDIGNANT : p->energy < 0.5f ? PIP_ANNOYED : PIP_SURPRISED;
     }
     case PET_SLEEP: p->asleep = p->bedded = true, p->after_mood = -1; return -1;
@@ -193,6 +194,7 @@ int pet_event(pet_t *p, int ev)
     case PET_FRIGHT: after(p, PIP_AFRAID, k->after_fright, PET_AFTER_FRIGHT); return -1;
     case PET_FLOOD: return after(p, PIP_DISMAYED, k->after_flood, PET_AFTER_FLOOD);
     case PET_FED_UP: {
+        p->love = clamp01(p->love - 0.01f); /* only a full burst costs affection */
         int m = p->annoy < k->furious ? PIP_ANGRY : p->annoy < k->rage ? PIP_FURIOUS : p->annoy < k->swear ? PIP_RAGE : PIP_SWEARING;
         after(p, PIP_ANNOYED, k->after_fed_up, PET_AFTER_FED_UP); /* it takes a minute to calm down */
         return m;

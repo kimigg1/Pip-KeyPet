@@ -132,7 +132,9 @@ static struct {
     int mood, shown;
     /* reaction: a mood shown for a while on top of the base mood */
     int react_mood;
-    float react_left, annoy, pet_total, pet_recent;
+    float react_left, pet_total, pet_recent;
+    uint32_t last_poke;
+    unsigned pokes;
     const char *react_name;
     bool meet_pending;
     spring_t squash, look_x, look_y, head_yaw, head_pitch, head_roll, tremble;
@@ -352,6 +354,10 @@ bool pip_pet_restore(const void *data, size_t size)
     const pet_t *p = data;
     if (size != sizeof *p || p->version != PET_VERSION) return false;
     s.pet = *p;
+    /* Old saves could contain hours of accumulated irritation. */
+    s.pet.annoy = fminf(PET_ANNOY_MAX, s.pet.annoy);
+    if (s.pet.after_why == PET_AFTER_FED_UP && s.pet.after_until > s.pet.last + (int64_t)pet_tune.after_fed_up)
+        s.pet.after_until = s.pet.last + (int64_t)pet_tune.after_fed_up;
     return true;
 }
 
@@ -371,10 +377,12 @@ static void poke(void)
     }
     if (s.greet_t > 0) return; /* the touch that brought him back is not a poke */
     pet_event(&s.pet, PET_POKE);
-    if ((s.annoy += 1) >= 2.5f) { /* about three pokes in a row; keep at it and he goes furious, red, swearing */
+    if (lv_tick_elaps(s.last_poke) >= 1000) s.pokes = 0;
+    s.last_poke = lv_tick_get();
+    if (++s.pokes >= 6) {
         int r = pet_event(&s.pet, PET_FED_UP);
         react(r, r == PIP_SWEARING ? 4.0f : 2.5f, "fed up");
-        s.annoy = 0;
+        s.pokes = 0;
     } else {
         react(PIP_OUCH, 0.45f, "poke");
     }
@@ -560,9 +568,9 @@ static void update(float dt)
 {
     power(dt);
     /* reactions */
-    s.annoy = fmaxf(0, s.annoy - dt * 0.4f);
     s.shakes = fmaxf(0, s.shakes - dt / 20); /* three shakes within about a minute */
     if (s.petting && s.touching && (s.pet_recent -= dt) > 0) {
+        s.pokes = 0;
         s.pet_total += dt;
         if ((s.stroke_t += dt) > 0.5f) { s.stroke_t = 0; pet_event(&s.pet, PET_STROKE); }
         if (s.pet_total > 2.5f) react(PIP_LOVE, 2.5f, "love");

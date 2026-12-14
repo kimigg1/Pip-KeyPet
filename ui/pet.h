@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#define PET_ANNOY_MAX 12.0f
 #define PET_VERSION 3
 
 typedef struct {
